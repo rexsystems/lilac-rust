@@ -1,0 +1,120 @@
+# Lilac (Rust)
+
+Lilac is a Minecraft Java Edition proxy written from scratch in Rust, in the spirit of
+[Lilac](https://github.com/RexSystems/Lilac) for BungeeCord. It does what BungeeCord and
+Velocity do (one address, many backend servers, `/server` to move between them) and has
+FlameCord-style protection built in: an antibot, AntiVPN, an IP firewall and lockdown.
+
+It accepts clients from **1.8 up to 26.3** and needs no Java.
+
+## Features
+
+- **Proxy:** server switching for every version (configuration phase on 1.20.2+, join game and
+  respawn on older clients), fallback to the next server when one kicks or crashes, forced hosts,
+  restricted servers, compression and encryption, online mode with Mojang session checks
+- **Forwarding:** Velocity modern forwarding, BungeeCord legacy forwarding, BungeeGuard
+- **Antibot:** connection and join rate limits per IP, open connection limit, account limit per IP,
+  reconnect check, nickname filter (pattern, blacklist, similar-name bursts), shared register
+  password detection, fast-chat check, packet flood and size limits, invalid packet tracking
+- **Attack mode:** turns on by itself when new connections spike, makes the reconnect check and
+  similar-name check stricter, and can require a server list ping before joining
+- **AntiVPN:** proxycheck, vpnapi, iphub, getipintel, ip-api, iphunter and ipqualityscore, with a
+  flag threshold, a cache, allow and deny lists (IPs, CIDR ranges, names), GeoLite2 country rules
+  and Discord notifications. Nothing is sent anywhere until you enable a service
+- **Firewall:** offenders are dropped before a byte is read; timed or permanent blocks, an allow list,
+  and optional shell hooks to mirror blocks into iptables or nftables
+- **Lockdown:** `/lilac lockdown on` turns new players away during an attack
+- **MiniMessage** in the MOTD and every message, with gradients, hex colors, click and hover;
+  legacy `&` codes work too. Colors are matched down for clients older than 1.16
+- **Custom `/glist`** with a MiniMessage player list
+
+## Running
+
+1. Download the binary for your system from the latest build, or build it (below).
+2. Run `./lilac`. It writes `lilac.yml` with a fresh forwarding secret on first start.
+3. Edit `lilac.yml`: your servers, `priorities`, and `permissions.admins`.
+4. Set up your backends:
+   - **Velocity modern forwarding** (default, recommended): in Paper's
+     `config/paper-global.yml` set `proxies.velocity.enabled: true`, `online-mode: true` and the
+     same `secret` as in `lilac.yml`. Set `online-mode=false` in `server.properties`.
+   - **BungeeCord / BungeeGuard:** `bungeecord: true` in `spigot.yml`, `online-mode=false`, and the
+     BungeeGuard plugin with the token from `forwarding.secret` if you use `bungeeguard`.
+5. Type `lilac reload` in the console after editing the file.
+
+Docker: `docker build -t lilac . && docker run -p 25577:25577 -v $PWD/data:/data lilac`.
+
+AntiVPN does nothing until you enable at least one service (or a GeoIP database) in `lilac.yml`.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `lilac.yml` | Everything: servers, forwarding, MOTD, antibot, AntiVPN, firewall hooks, messages |
+| `lilac/firewall.yml` | Blocked and allowed IPs |
+| `lilac/antivpn-lists.yml` | AntiVPN allow and deny lists |
+| `lilac/antivpn-cache.json` | AntiVPN lookup cache |
+
+Missing keys in `lilac.yml` keep their defaults, so old files keep working after updates.
+
+## Commands
+
+| Command | Permission | Description |
+|---|---|---|
+| `/server [name]` | everyone (`lilac.server.<name>` for restricted servers) | Show or switch servers |
+| `/glist` | `lilac.glist` | Players per server |
+| `/lilac help` | `lilac.admin` | Show help |
+| `/lilac stats` | `lilac.admin` | Connection and protection numbers |
+| `/lilac reload` | `lilac.admin` | Reload `lilac.yml` |
+| `/lilac list` | `lilac.admin` | Who is online and where |
+| `/lilac send <player\|all> <server>` | `lilac.admin` | Move players |
+| `/lilac kick <player> [reason]` | `lilac.admin` | Disconnect a player |
+| `/lilac alert <message>` | `lilac.admin` | Message everyone |
+| `/lilac lockdown on\|off` | `lilac.admin` | Turn away new players |
+| `/lilac firewall add\|remove\|allow\|disallow\|list` | `lilac.firewall` | Manage the firewall |
+| `/lilac antivpn status\|check\|allow\|deny\|remove\|clear-cache` | `lilac.antivpn` | AntiVPN tools |
+
+`/rxc` is an alias for `/lilac`. In the console, the same commands work without the slash and
+with or without `lilac` in front; `stop` shuts the proxy down. Players listed in
+`permissions.admins` have every permission.
+
+## Building
+
+```bash
+cargo build --release
+```
+
+The binary is `target/release/lilac`. Rust 1.82 or newer.
+
+## Tests
+
+```bash
+cargo test                      # unit tests and integration tests against the real binary
+cd tests/e2e && npm ci && node run.mjs   # real protocol clients and servers, 16 versions
+```
+
+The end-to-end test starts two backend servers and Lilac for each version from 1.8.8 to 26.1,
+joins, chats, uses `/server` to switch back and forth, and checks that a bot that chats right
+after joining is kicked. The integration tests cover modern and BungeeGuard forwarding,
+the configuration phase, server list ping, the nickname filter, rate limits and the firewall,
+the reconnect check and lockdown. Everything runs on 127.0.0.1 with offline accounts.
+
+## How it is built
+
+- `crates/lilac-protocol`: framing, compression, AES/CFB8, NBT, text components, MiniMessage,
+  and the few packets a proxy must understand. Packet ids come from a table generated by
+  `tools/gen_packets.py`; every other packet is forwarded as raw bytes, so new game content
+  doesn't need proxy updates.
+- `crates/lilac`: the proxy (`initial.rs` login, `session.rs` forwarding and switching,
+  `backend.rs`, `forwarding.rs`) and the protection layer in `shield/`.
+
+## Not there yet
+
+- BungeeCord and Velocity plugins are Java and can't run here.
+- `/server` and `/lilac` are not added to the client's command suggestions, so the client shows
+  them in red; they still work when you send them.
+- Minecraft 26.4 changed the login and compression handshake and is not supported yet.
+
+## License
+
+MIT. The packet id table is generated from data in
+[BungeeCord](https://github.com/SpigotMC/BungeeCord); all code here is new.

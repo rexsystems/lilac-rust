@@ -1,0 +1,185 @@
+# Lilac configuration. Messages use MiniMessage (https://docs.advntr.dev/minimessage/format.html),
+# and legacy &-codes work too. Run "lilac reload" in the console after editing.
+
+# Address and port players connect to.
+bind: 0.0.0.0:25577
+
+# Check accounts with Mojang. Turn off only for testing or behind another auth layer.
+online-mode: true
+# Send the player's IP to Mojang so a stolen session cannot join from elsewhere.
+prevent-proxy-connections: false
+
+# Server list.
+motd:
+  - "<gradient:#c084fc:#f0abfc><bold>Lilac</bold></gradient> <gray>network"
+  - "<dark_gray>Powered by Lilac"
+max-players: 500
+# Optional 64x64 PNG shown in the server list.
+favicon: server-icon.png
+# Show "Lilac 1.8-26.3" next to the ping bars.
+show-version-range: true
+
+# Packets of this many bytes or more are compressed. -1 turns compression off.
+compression-threshold: 256
+# zlib level, 1 (fast) to 9 (small).
+compression-level: 4
+
+# How player information reaches your backend servers:
+#   modern      - Velocity modern forwarding (Paper: velocity.enabled + secret). Recommended.
+#   bungeeguard - BungeeCord forwarding plus a BungeeGuard token (secret below).
+#   legacy      - plain BungeeCord forwarding (spigot.yml bungeecord: true). Firewall your backends!
+#   none        - backends see the proxy's IP and offline UUIDs.
+forwarding:
+  mode: modern
+  secret: "%SECRET%"
+
+# Backend servers. Keep them reachable only from this proxy.
+servers:
+  lobby:
+    address: 127.0.0.1:25565
+    # Only players with lilac.server.<name> may join a restricted server.
+    restricted: false
+
+# Servers tried in order when a player joins or is kicked from a server.
+priorities:
+  - lobby
+
+# Send players to a specific server based on the address they typed.
+forced-hosts: {}
+#  play.example.com: lobby
+
+# Who may use Lilac's admin commands. Put player names or UUIDs here.
+permissions:
+  admins: []
+  # Give single permissions: lilac.admin, lilac.firewall, lilac.antivpn, lilac.glist, lilac.server.<name>
+  players: {}
+
+commands:
+  # /server <name>
+  server: true
+  # Lilac's /glist with a MiniMessage player list.
+  glist: true
+
+# Built-in antibot. Every check can be switched off on its own.
+antibot:
+  enabled: true
+  # Open connections allowed from one IP at the same time.
+  max-connections-per-ip: 5
+  # Join attempts per IP per second before the IP is throttled.
+  connections-per-ip-per-second: 3
+  # Server list pings per IP per second.
+  pings-per-ip-per-second: 10
+  # Players online at once from one IP.
+  max-accounts-per-ip: 3
+  # Seconds the firewall blocks an IP that a check caught.
+  ban-seconds: 600
+  # Checks an IP may fail before it goes to the firewall.
+  violations-before-ban: 5
+  # Seconds a player has to finish logging in.
+  login-timeout-seconds: 10
+
+  # Attack mode turns on by itself when many new connections arrive at once.
+  attack-mode:
+    # New connections per second, across all IPs, that start attack mode.
+    trigger-connections-per-second: 30
+    # Seconds of quiet before attack mode ends.
+    calm-seconds: 30
+    # During an attack, only IPs that pinged the server list first may join.
+    require-ping: false
+
+  # New IPs must join twice: the first attempt is kicked with a "reconnect" message.
+  reconnect:
+    # always, attack (only during attack mode) or off
+    mode: attack
+    min-delay-ms: 500
+    max-delay-seconds: 30
+
+  nickname:
+    enabled: true
+    # Names containing any of these (case-insensitive) are blocked.
+    blacklist: ["mcstorm", "mcdown", "dropbot", "botnet", "crasher", "mcspam"]
+    # During an attack, block a burst of names that share the same start.
+    block-similar-in-attack: true
+    # Allowed characters and length.
+    pattern: "^[a-zA-Z0-9_]{3,16}$"
+
+  # Bots often register with the same password. Block it when too many players use it.
+  password:
+    enabled: true
+    commands: ["register", "reg", "login", "l"]
+    max-players-per-password: 3
+    window-seconds: 120
+
+  # Real players don't chat in the first moment after joining.
+  fast-chat:
+    enabled: true
+    min-ms-after-join: 800
+
+  # Packet flood and size limits for logged-in players.
+  packets:
+    enabled: true
+    max-per-second: 600
+    max-bytes-per-second: 2097152
+    max-packet-bytes: 2097151
+
+# VPN and proxy detection. Nothing is sent to any service until you enable one.
+antivpn:
+  enabled: false
+  # A player is blocked when at least this many enabled services flag the IP.
+  flags-to-block: 1
+  # Hours a lookup result is kept.
+  cache-hours: 24
+  # Block or allow by country with a local GeoLite2-Country.mmdb (from MaxMind, free account).
+  geoip:
+    database: ""
+    # Two-letter codes. If allow-countries is not empty, every other country is blocked.
+    allow-countries: []
+    deny-countries: []
+  # Discord webhook for blocked VPN joins. Leave empty to turn off.
+  discord-webhook: ""
+  services:
+    proxycheck: { enabled: false, key: "", risk: 66 }
+    vpnapi: { enabled: false, key: "" }
+    iphub: { enabled: false, key: "", block: 1 }
+    getipintel: { enabled: false, contact: "", score: 0.95 }
+    ip-api: { enabled: false }
+    iphunter: { enabled: false, key: "", block: 1 }
+    ipqualityscore: { enabled: false, key: "", fraud-score: 85 }
+
+firewall:
+  enabled: true
+  # Shell commands run when an IP is blocked or unblocked, for example to mirror
+  # bans into iptables or nftables. {ip} and {seconds} are replaced. Empty = off.
+  on-block: ""
+  # on-block: "iptables -I INPUT -s {ip} -j DROP"
+  on-unblock: ""
+  # on-unblock: "iptables -D INPUT -s {ip} -j DROP"
+
+# Show a generic message instead of the real reason when a check kicks someone.
+hide-kick-cause: false
+
+messages:
+  prefix: "<gradient:#c084fc:#f0abfc><bold>Lilac</bold></gradient> <dark_gray>»</dark_gray> "
+  kick-generic: "<red>You were disconnected."
+  throttled: "<red>You are connecting too fast. Wait a moment and try again."
+  too-many-accounts: "<red>Too many accounts are online from your IP."
+  reconnect: "<yellow>Verification done.</yellow>\n<gray>Please reconnect to join the server."
+  bad-nickname: "<red>Your name is not allowed here."
+  bad-password: "<red>Please choose a different password."
+  fast-chat: "<red>You sent a message too quickly after joining."
+  packet-abuse: "<red>You sent too many packets."
+  lockdown: "<red>The server is not accepting new players right now. Try again later."
+  vpn: "<red>VPNs and proxies are not allowed here."
+  country: "<red>Your country is not allowed on this server."
+  need-ping: "<yellow>Add the server to your list and refresh it, then join."
+  outdated-client: "<red>Please use Minecraft {versions}."
+  already-online: "<red>You are already connected to this server."
+  no-server: "<red>No server is available right now. Try again in a moment."
+  server-kicked: "<red>You were moved because the server you were on kicked you: <gray>{reason}"
+  connecting: "<gray>Connecting you to <white>{server}</white>..."
+  already-connected: "<red>You are already on <white>{server}</white>."
+  unknown-server: "<red>There is no server called <white>{server}</white>."
+  connect-failed: "<red>Could not connect to <white>{server}</white>: <gray>{reason}"
+  no-permission: "<red>You don't have permission to do that."
+  server-list: "<gray>You are on <white>{server}</white>. Servers: <white>{servers}</white>"
+  login-timeout: "<red>You took too long to log in."

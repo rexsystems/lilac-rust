@@ -1,0 +1,9 @@
+{
+  "name": "lilac-e2e",
+  "private": true,
+  "description": "End-to-end tests: real Minecraft protocol clients and servers through Lilac",
+  "scripts": { "test": "node run.mjs" },
+  "dependencies": {
+    "minecraft-protocol": "^1.60.0"
+  }
+}

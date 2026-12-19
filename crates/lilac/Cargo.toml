@@ -1,0 +1,41 @@
+[package]
+name = "lilac"
+description = "Lilac: a Minecraft proxy in Rust with built-in antibot, AntiVPN and firewall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "lilac"
+path = "src/main.rs"
+
+[dependencies]
+lilac-protocol.workspace = true
+anyhow.workspace = true
+bytes.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+serde_yaml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+rsa = "0.9"
+rand = "0.8"
+sha1 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
+hmac = "0.12"
+md-5 = "0.10"
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ipnet = { version = "2", features = ["serde"] }
+maxminddb = "0.24"
+regex = "1"
+parking_lot = "0.12"
+dashmap = "6"
+tokio-util = "0.7"
+
+[dev-dependencies]
+hmac = "0.12"
+sha2 = "0.10"

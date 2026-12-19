@@ -1,0 +1,6 @@
+/target
+node_modules/
+# Local runs
+/lilac.yml
+/lilac/
+server-icon.png
