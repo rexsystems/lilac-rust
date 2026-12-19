@@ -376,6 +376,12 @@ impl AntiVpn {
         removed
     }
 
+    /// Every entry on the allow and deny lists.
+    pub fn list_entries(&self) -> Vec<String> {
+        let l = self.lists.read();
+        l.allow.iter().chain(l.deny.iter()).cloned().collect()
+    }
+
     pub fn clear_cache(&self) {
         self.cache.clear();
         self.save_cache();

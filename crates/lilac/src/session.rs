@@ -54,6 +54,8 @@ pub struct Session<'a> {
     brand: Option<Vec<u8>>,
     joined_play: Option<Instant>,
     queued_messages: Vec<Component>,
+    /// The client has had a join game packet, so it can show chat.
+    in_game: bool,
     bundling: bool,
     // Things to clean up on a server switch (clients before 1.20.2).
     boss_bars: HashSet<Uuid>,
@@ -91,6 +93,7 @@ impl<'a> Session<'a> {
             brand: None,
             joined_play: (state == State::Play).then(Instant::now),
             queued_messages: Vec::new(),
+            in_game: false,
             bundling: false,
             boss_bars: HashSet::new(),
             teams: HashSet::new(),
@@ -250,6 +253,9 @@ impl<'a> Session<'a> {
                 if let Flow::End = self.fast_chat().await {
                     return Flow::End;
                 }
+                if !self.proxy.plugins().on_chat("chat", &self.handle, &msg) {
+                    return Flow::Continue;
+                }
                 self.forward(p)
             }
             Some(PacketKind::ClientCommand | PacketKind::UnsignedClientCommand) => {
@@ -262,6 +268,11 @@ impl<'a> Session<'a> {
                 if let Flow::End = self.fast_chat().await {
                     return Flow::End;
                 }
+                if let Ok(msg) = packets::read_leading_string(&mut p.reader()) {
+                    if !self.proxy.plugins().on_chat("chat", &self.handle, &msg) {
+                        return Flow::Continue;
+                    }
+                }
                 self.forward(p)
             }
             Some(PacketKind::ClientSettings) => {
@@ -271,6 +282,28 @@ impl<'a> Session<'a> {
             Some(PacketKind::PluginMessage) => {
                 self.remember_brand(&p);
                 self.forward(p)
+            }
+            Some(PacketKind::TabCompleteRequest) => {
+                let Ok((tx, text)) = packets::read_tab_complete(&mut p.reader(), v) else {
+                    return self.forward(p);
+                };
+                match commands::complete(&self.proxy, &self.handle, &text) {
+                    Some((start, len, matches)) => {
+                        let mut body = Vec::new();
+                        packets::write_tab_complete(&mut body, v, tx, start, len, &matches);
+                        if let Some(id) = id_of(
+                            State::Play,
+                            Direction::Clientbound,
+                            v,
+                            PacketKind::TabCompleteResponse,
+                        ) {
+                            self.conn.writer.queue(id, &body);
+                            let _ = self.conn.writer.flush().await;
+                        }
+                        Flow::Continue
+                    }
+                    None => self.forward(p),
+                }
             }
             Some(PacketKind::StartConfiguration) => {
                 // The client confirmed it is back in configuration.
@@ -406,6 +439,9 @@ impl<'a> Session<'a> {
         if let Flow::End = self.fast_chat().await {
             return Flow::End;
         }
+        if !self.proxy.plugins().on_chat("command", &self.handle, cmd) {
+            return Flow::Continue;
+        }
         self.forward(p)
     }
 
@@ -448,9 +484,17 @@ impl<'a> Session<'a> {
                     Some(PacketKind::Login) if self.legacy_switch() => {
                         return self.on_join_game(p).await
                     }
+                    Some(PacketKind::Login) => {
+                        let flow = self.send_to_client(&p);
+                        if !self.in_game {
+                            self.in_game = true;
+                            self.deliver_queued().await;
+                        }
+                        return flow;
+                    }
                     Some(PacketKind::Commands) => {
                         let extra = commands::suggestions(&self.proxy, &self.handle);
-                        if let Some(body) = packets::add_literal_commands(p.body(), &extra) {
+                        if let Some(body) = packets::add_literal_commands(p.body(), &extra, v) {
                             self.conn.writer.queue(p.id, &body);
                             return Flow::Continue;
                         }
@@ -542,6 +586,15 @@ impl<'a> Session<'a> {
     /// Before 1.20.2: the join game packet. On a server switch this is where the
     /// client is moved into the new server's world.
     async fn on_join_game(&mut self, p: Packet) -> Flow {
+        let flow = self.join_game(p).await;
+        if !self.in_game {
+            self.in_game = true;
+            self.deliver_queued().await;
+        }
+        flow
+    }
+
+    async fn join_game(&mut self, p: Packet) -> Flow {
         if !matches!(self.pending, Pending::Join) {
             return self.send_to_client(&p);
         }
@@ -661,6 +714,9 @@ impl<'a> Session<'a> {
         }
         *self.handle.server.write() = Some(server.to_string());
         tracing::info!("{} moved to {server}", self.handle.info.name);
+        self.proxy
+            .plugins()
+            .on_switch(&self.handle, current.as_deref(), server);
         let v = self.v;
         if self.bundling {
             if let Some(id) = id_of(
@@ -716,6 +772,7 @@ impl<'a> Session<'a> {
         let reason = text::field_plain(&mut p.reader(), self.v, false);
         let from = self.handle.server().unwrap_or_default();
         tracing::info!("{} was kicked from {from}: {reason}", self.handle.info.name);
+        self.proxy.plugins().on_kick(&self.handle, &from, &reason);
         if let Some(mut b) = self.backend.take() {
             let _ = b.writer.shutdown().await;
         }
@@ -760,6 +817,7 @@ impl<'a> Session<'a> {
     /// Send chat messages that waited for the player to be in game.
     async fn deliver_queued(&mut self) {
         if self.queued_messages.is_empty()
+            || !self.in_game
             || self.client_state != State::Play
             || !matches!(self.pending, Pending::None | Pending::Join)
         {

@@ -638,21 +638,64 @@ pub fn write_player_list_remove(out: &mut Vec<u8>, ids: &[Uuid], v: ProtocolVers
 
 // ---------------------------------------------------------------- command suggestions (1.13+)
 
-/// A literal command to add to the client's command tree, with literal sub-commands.
+/// A literal command to add to the client's command tree.
 #[derive(Debug, Clone)]
 pub struct LiteralCommand {
     pub name: String,
-    pub children: Vec<String>,
+    /// Literal sub-commands.
+    pub children: Vec<Literal>,
+    /// Accept free text after the command and ask the proxy for suggestions.
+    pub args: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Literal {
+    pub name: String,
+    /// Accept free text after this sub-command and ask the proxy for suggestions.
+    pub args: bool,
+}
+
+impl Literal {
+    pub fn new(name: &str, args: bool) -> Self {
+        Self {
+            name: name.to_string(),
+            args,
+        }
+    }
 }
 
 const NODE_LITERAL: u8 = 0x01;
+const NODE_ARGUMENT: u8 = 0x02;
 const NODE_EXECUTABLE: u8 = 0x04;
+const NODE_SUGGESTIONS: u8 = 0x10;
 
-/// Add literal commands to a "commands" packet so the client suggests them and
-/// does not show them as unknown. Only literal nodes are added, which encode the
-/// same way in every version. Returns `None` if the packet is not in the shape
-/// vanilla servers send (root node first), in which case it is left alone.
-pub fn add_literal_commands(body: &[u8], commands: &[LiteralCommand]) -> Option<Vec<u8>> {
+/// A greedy string argument named "args" whose suggestions come from the proxy.
+fn write_greedy_argument(out: &mut Vec<u8>, v: ProtocolVersion) {
+    out.put_u8(NODE_ARGUMENT | NODE_EXECUTABLE | NODE_SUGGESTIONS);
+    out.put_varint(0);
+    out.put_string("args");
+    if v >= V26_4 {
+        out.put_varint(20); // minecraft:greedy_string, no properties
+        out.put_varint(0); // minecraft:ask_server
+    } else {
+        if v >= V1_19 {
+            out.put_varint(5); // brigadier:string
+        } else {
+            out.put_string("brigadier:string");
+        }
+        out.put_varint(2); // greedy
+        out.put_string("minecraft:ask_server");
+    }
+}
+
+/// Add commands to a "commands" packet (1.13+) so the client suggests them and
+/// does not show them as unknown. Returns `None` if the packet is not in the
+/// shape vanilla servers send (root node first), in which case it is left alone.
+pub fn add_literal_commands(
+    body: &[u8],
+    commands: &[LiteralCommand],
+    v: ProtocolVersion,
+) -> Option<Vec<u8>> {
     // Vanilla writes the root first, so the packet ends with root index 0, a single zero byte.
     if commands.is_empty() || body.last() != Some(&0) {
         return None;
@@ -670,15 +713,34 @@ pub fn add_literal_commands(body: &[u8], commands: &[LiteralCommand]) -> Option<
     }
     let other_nodes = r.rest();
 
-    // Lay out the new nodes after the existing ones.
+    // Lay out the new nodes after the existing ones: each command, then for each
+    // sub-command its node and (optionally) its argument node.
     let mut next = count as i32;
     let mut new_nodes = Vec::new();
     for cmd in commands {
         let own = next;
-        let kids: Vec<i32> = (0..cmd.children.len() as i32)
-            .map(|i| own + 1 + i)
-            .collect();
-        next += 1 + kids.len() as i32;
+        next += 1;
+        let mut kids = Vec::new();
+        let own_arg = cmd.args.then(|| {
+            let i = next;
+            next += 1;
+            i
+        });
+        let mut child_ids = Vec::new();
+        for c in &cmd.children {
+            let id = next;
+            next += 1;
+            let arg = c.args.then(|| {
+                let i = next;
+                next += 1;
+                i
+            });
+            child_ids.push((c, id, arg));
+            kids.push(id);
+        }
+        if let Some(a) = own_arg {
+            kids.push(a);
+        }
         root_children.push(own);
         new_nodes.put_u8(NODE_LITERAL | NODE_EXECUTABLE);
         new_nodes.put_varint(kids.len() as i32);
@@ -686,10 +748,22 @@ pub fn add_literal_commands(body: &[u8], commands: &[LiteralCommand]) -> Option<
             new_nodes.put_varint(*k);
         }
         new_nodes.put_string(&cmd.name);
-        for child in &cmd.children {
+        if own_arg.is_some() {
+            write_greedy_argument(&mut new_nodes, v);
+        }
+        for (c, _, arg) in child_ids {
             new_nodes.put_u8(NODE_LITERAL | NODE_EXECUTABLE);
-            new_nodes.put_varint(0);
-            new_nodes.put_string(child);
+            match arg {
+                Some(a) => {
+                    new_nodes.put_varint(1);
+                    new_nodes.put_varint(a);
+                }
+                None => new_nodes.put_varint(0),
+            }
+            new_nodes.put_string(&c.name);
+            if arg.is_some() {
+                write_greedy_argument(&mut new_nodes, v);
+            }
         }
     }
 
@@ -704,6 +778,41 @@ pub fn add_literal_commands(body: &[u8], commands: &[LiteralCommand]) -> Option<
     out.put_slice(&new_nodes);
     out.put_varint(0);
     Some(out)
+}
+
+// ---------------------------------------------------------------- tab completion
+
+/// A tab completion request: transaction id (1.13+) and the text typed so far.
+pub fn read_tab_complete(r: &mut Reader, v: ProtocolVersion) -> Result<(i32, String)> {
+    let id = if v >= V1_13 { r.varint()? } else { 0 };
+    Ok((id, r.string(32767)?.to_string()))
+}
+
+/// Answer a tab completion. `start` is where the replaced word begins, in UTF-16
+/// units of the request text (1.13+; older clients get whole words).
+pub fn write_tab_complete(
+    out: &mut Vec<u8>,
+    v: ProtocolVersion,
+    id: i32,
+    start: usize,
+    len: usize,
+    matches: &[String],
+) {
+    if v >= V1_13 {
+        out.put_varint(id);
+        out.put_varint(start as i32);
+        out.put_varint(len as i32);
+        out.put_varint(matches.len() as i32);
+        for m in matches {
+            out.put_string(m);
+            out.put_bool(false);
+        }
+    } else {
+        out.put_varint(matches.len() as i32);
+        for m in matches {
+            out.put_string(m);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -742,9 +851,10 @@ mod tests {
         b.put_varint(0);
         let cmds = [LiteralCommand {
             name: "server".into(),
-            children: vec!["lobby".into(), "pvp".into()],
+            children: vec![Literal::new("lobby", false), Literal::new("pvp", false)],
+            args: false,
         }];
-        let out = add_literal_commands(&b, &cmds).unwrap();
+        let out = add_literal_commands(&b, &cmds, V1_20_3).unwrap();
         let mut r = Reader::new(&out);
         assert_eq!(r.varint().unwrap(), 5);
         assert_eq!(r.u8().unwrap(), 0);
@@ -769,7 +879,48 @@ mod tests {
         // A root that is not first is left alone.
         let mut odd = b.clone();
         *odd.last_mut().unwrap() = 1;
-        assert!(add_literal_commands(&odd, &cmds).is_none());
+        assert!(add_literal_commands(&odd, &cmds, V1_20_3).is_none());
+
+        // Sub-commands with arguments get a greedy string node that asks the proxy.
+        let cmds = [LiteralCommand {
+            name: "lilac".into(),
+            children: vec![Literal::new("send", true)],
+            args: false,
+        }];
+        for v in [V1_13, V1_19, V26_4] {
+            let out = add_literal_commands(&b, &cmds, v).unwrap();
+            let mut r = Reader::new(&out);
+            assert_eq!(r.varint().unwrap(), 5);
+            r.skip(1).unwrap();
+            assert_eq!(r.varint().unwrap(), 2);
+            r.varint().unwrap();
+            assert_eq!(r.varint().unwrap(), 2);
+            r.skip(1).unwrap();
+            r.varint().unwrap();
+            r.string(16).unwrap(); // spawn
+            assert_eq!(r.u8().unwrap(), 0x05);
+            assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (1, 3));
+            assert_eq!(r.string(16).unwrap(), "lilac");
+            assert_eq!(r.u8().unwrap(), 0x05);
+            assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (1, 4));
+            assert_eq!(r.string(16).unwrap(), "send");
+            assert_eq!(r.u8().unwrap(), 0x16);
+            assert_eq!(r.varint().unwrap(), 0);
+            assert_eq!(r.string(16).unwrap(), "args");
+            if v >= V26_4 {
+                assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (20, 0));
+            } else {
+                if v >= V1_19 {
+                    assert_eq!(r.varint().unwrap(), 5);
+                } else {
+                    assert_eq!(r.string(32).unwrap(), "brigadier:string");
+                }
+                assert_eq!(r.varint().unwrap(), 2);
+                assert_eq!(r.string(32).unwrap(), "minecraft:ask_server");
+            }
+            assert_eq!(r.varint().unwrap(), 0);
+            assert_eq!(r.remaining(), 0);
+        }
     }
 
     #[test]

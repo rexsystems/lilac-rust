@@ -13,8 +13,12 @@ It accepts clients from **1.8 up to 26.4.1** and needs no Java.
   respawn on older clients), fallback to the next server when one kicks or crashes, forced hosts,
   restricted servers, compression and encryption, online mode with Mojang session checks
   (including the X25519 key exchange that Minecraft 26.4 introduced)
-- **Command suggestions:** `/server` with your server names, `/glist` and `/lilac` are added to the
-  client's command list on 1.13+, so they are suggested and not shown in red
+- **Command suggestions:** `/server` with your server names, `/glist`, `/lilac` and plugin commands
+  are added to the client's command list on 1.13+, and the arguments after them (player names,
+  servers, IPs, on/off) are suggested as you type, on every version
+- **Lua plugins:** drop a `.lua` file in `plugins/` for events, commands, config files, saved data
+  and timers. Seven come with Lilac: maintenance, hub, staffchat, messages, announcer, chatguard
+  and discordlog. See [PLUGINS.md](PLUGINS.md)
 - **Forwarding:** Velocity modern forwarding, BungeeCord legacy forwarding, BungeeGuard
 - **Antibot:** connection and join rate limits per IP, open connection limit, account limit per IP,
   reconnect check, nickname filter (pattern, blacklist, similar-name bursts), shared register
@@ -56,6 +60,9 @@ AntiVPN does nothing until you enable at least one service (or a GeoIP database)
 | `lilac/firewall.yml` | Blocked and allowed IPs |
 | `lilac/antivpn-lists.yml` | AntiVPN allow and deny lists |
 | `lilac/antivpn-cache.json` | AntiVPN lookup cache |
+| `plugins/*.lua` | Plugins; the bundled ones are written here on first start |
+| `plugins/<name>.yml` | Each plugin's settings |
+| `plugins/data/<name>.json` | What each plugin saves (maintenance state, ignores, ...) |
 
 Missing keys in `lilac.yml` keep their defaults, so old files keep working after updates.
 
@@ -75,6 +82,10 @@ Missing keys in `lilac.yml` keep their defaults, so old files keep working after
 | `/lilac lockdown on\|off` | `lilac.admin` | Turn away new players |
 | `/lilac firewall add\|remove\|allow\|disallow\|list` | `lilac.firewall` | Manage the firewall |
 | `/lilac antivpn status\|check\|allow\|deny\|remove\|clear-cache` | `lilac.antivpn` | AntiVPN tools |
+| `/lilac plugins [reload]` | `lilac.admin` | List or reload the Lua plugins |
+
+The bundled plugins add more commands (`/maintenance`, `/hub`, `/sc`, `/msg`, `/r`, `/find`, ...);
+they are listed in [PLUGINS.md](PLUGINS.md).
 
 `/rxc` is an alias for `/lilac`. In the console, the same commands work without the slash and
 with or without `lilac` in front; `stop` shuts the proxy down. Players listed in
@@ -96,12 +107,15 @@ cd tests/e2e && npm ci && node run.mjs   # real protocol clients and servers, 16
 ```
 
 The end-to-end test starts two backend servers and Lilac for each version from 1.8.8 to 26.1,
-joins, checks that the command list suggests `/server` (1.13+), chats, uses `/server` to switch
-back and forth, and checks that a bot that chats right after joining is kicked. The integration
+joins, checks that the command list suggests `/server` and plugin commands (1.13+), chats, sends a
+`/msg` to a second player, checks that chatguard stops a shouted message, asks for suggestions
+after `/lilac send` (1.13+), uses `/server` to switch back and forth, and checks that a bot that
+chats right after joining is kicked. The integration
 tests cover modern and BungeeGuard forwarding, the configuration phase, server list ping, the
 nickname filter, rate limits and the firewall, the reconnect check and lockdown, and 26.4:
 the new compression start on both sides, a server switch, and the X25519 online-mode login
-against an independent Java client (`tests/kex/KexClient.java`) with a local session server.
+against an independent Java client (`tests/kex/KexClient.java`) with a local session server,
+plus the maintenance plugin (login, ping) and argument suggestions.
 Everything runs on 127.0.0.1.
 
 ## How it is built
@@ -111,12 +125,15 @@ Everything runs on 127.0.0.1.
   `tools/gen_packets.py`; every other packet is forwarded as raw bytes, so new game content
   doesn't need proxy updates.
 - `crates/lilac`: the proxy (`initial.rs` login, `session.rs` forwarding and switching,
-  `backend.rs`, `forwarding.rs`) and the protection layer in `shield/`.
+  `backend.rs`, `forwarding.rs`), the protection layer in `shield/`, and the Lua plugin host in
+  `plugins.rs` (Lua 5.4, built in, nothing to install). The bundled plugins live in `plugins/`.
 
 ## Not there yet
 
-- BungeeCord and Velocity plugins are Java and can't run here.
-- Arguments after `/lilac` sub-commands (player names, IPs) are not suggested yet.
+- BungeeCord and Velocity plugins are Java and can't run here; Lilac has its own Lua plugins.
+- Like BungeeCord, a plugin that blocks a chat message drops it. On 1.19.1+ backends that enforce
+  secure chat, dropping a signed message can make the backend reject that player's next message;
+  set `enforce-secure-chat=false` on the backends if you block chat with plugins.
 
 ## License
 

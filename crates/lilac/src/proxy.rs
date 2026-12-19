@@ -2,6 +2,7 @@
 
 use crate::auth::KeyPair;
 use crate::config::Config;
+use crate::plugins::PluginHost;
 use crate::shield::antivpn::AntiVpn;
 use crate::shield::{Firewall, Reject, Shield};
 use dashmap::DashMap;
@@ -65,6 +66,7 @@ pub struct Proxy {
     pub players: DashMap<Uuid, Arc<PlayerHandle>>,
     favicon: RwLock<Option<String>>,
     pub started: Instant,
+    plugins: PluginHost,
 }
 
 impl Proxy {
@@ -84,19 +86,29 @@ impl Proxy {
         ));
         let shield = Shield::new(config.antibot.clone(), firewall);
         let antivpn = AntiVpn::new(config.antivpn.clone(), http.clone(), data_dir.clone());
-        let proxy = Arc::new(Self {
+        let plugin_dir = config_path
+            .parent()
+            .map(|p| p.join("plugins"))
+            .unwrap_or_else(|| PathBuf::from("plugins"));
+        let keys = KeyPair::generate()?;
+        let proxy = Arc::new_cyclic(|weak| Self {
             config: RwLock::new(Arc::new(config)),
             config_path,
             shield,
             antivpn,
-            keys: KeyPair::generate()?,
+            keys,
             http,
             players: DashMap::new(),
             favicon: RwLock::new(None),
             started: Instant::now(),
+            plugins: PluginHost::new(plugin_dir, weak.clone()),
         });
         proxy.load_favicon();
         Ok(proxy)
+    }
+
+    pub fn plugins(&self) -> &PluginHost {
+        &self.plugins
     }
 
     pub fn config(&self) -> Arc<Config> {
@@ -189,13 +201,17 @@ impl Proxy {
     }
 
     pub fn has_permission(&self, info: &PlayerInfo, perm: &str) -> bool {
+        self.permitted(&info.name, &info.uuid.to_string(), perm)
+    }
+
+    /// Permission check by name and UUID, also for players who are not online yet.
+    pub fn permitted(&self, name: &str, uuid: &str, perm: &str) -> bool {
         let cfg = self.config();
-        let uuid = info.uuid.to_string();
         if cfg
             .permissions
             .admins
             .iter()
-            .any(|a| a.eq_ignore_ascii_case(&info.name) || a.eq_ignore_ascii_case(&uuid))
+            .any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(uuid))
         {
             return true;
         }
@@ -203,7 +219,7 @@ impl Proxy {
             .permissions
             .players
             .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case(&info.name) || k.eq_ignore_ascii_case(&uuid))
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name) || k.eq_ignore_ascii_case(uuid))
             .flat_map(|(_, v)| v.iter());
         for g in granted {
             if g == "*" || g == "lilac.*" || g.eq_ignore_ascii_case(perm) {

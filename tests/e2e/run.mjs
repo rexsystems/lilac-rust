@@ -132,7 +132,7 @@ async function testVersion (version) {
       const names = tree.nodes.map((n) => n.extraNodeData?.name).filter(Boolean)
       const root = tree.nodes[tree.rootIndex]
       const top = root.children.map((i) => tree.nodes[i].extraNodeData?.name)
-      for (const want of ['spawn', 'server', 'lilac']) {
+      for (const want of ['spawn', 'server', 'lilac', 'msg', 'hub']) {
         if (!top.includes(want)) throw new Error(`command tree is missing /${want} (has ${top})`)
       }
       if (!names.includes('a') || !names.includes('b')) throw new Error('command tree is missing the server names')
@@ -149,6 +149,34 @@ async function testVersion (version) {
     c.chat('/server')
     await reply
     if (a.chats.some((m) => String(m).startsWith('server'))) throw new Error('/server leaked to the backend')
+
+    // 3b. Plugins: /msg (messages.lua) between two players, and chatguard.lua
+    // blocking a shouted message before it reaches the backend.
+    const f = join_(version, 'Friend')
+    clients.push(f)
+    await waitFor(f, (n) => n === 'login', 'second player join')
+    await sleep(500)
+    const dm = waitFor(f, (n, d) => (n === 'system_chat' || n === 'chat') && textOf(d).includes('psst from a plugin'), 'private message')
+    c.chat('/msg Friend psst from a plugin')
+    await dm
+    if (a.chats.some((m) => String(m).includes('psst'))) throw new Error('/msg leaked to the backend')
+    const warned = waitFor(f, (n, d) => (n === 'system_chat' || n === 'chat') && textOf(d).includes('shout'), 'chatguard warning')
+    f.chat('THIS IS ALL IN CAPITAL LETTERS')
+    await warned
+    await sleep(200)
+    if (a.chats.some((m) => String(m).includes('CAPITAL'))) throw new Error('chatguard let the shouting through')
+
+    // 3c. Argument suggestions after /lilac sub-commands (1.13+ ask the proxy).
+    if (commandsSeen) {
+      const sug = waitFor(c, (n) => n === 'tab_complete', 'suggestions for /lilac send')
+      c.write('tab_complete', { transactionId: 7, text: '/lilac send ' })
+      const got = await sug
+      const words = got.matches.map((m) => m.match ?? m)
+      for (const want of ['all', 'Friend', 'Tester']) {
+        if (!words.includes(want)) throw new Error(`suggestions miss ${want}: ${JSON.stringify(words)}`)
+      }
+    }
+    f.end()
 
     // 4. Switch to server b.
     const login2 = waitFor(c, (n, d) => n === 'login' && d.entityId === 2002, 'join game from server b')

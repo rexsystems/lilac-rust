@@ -2,7 +2,7 @@
 
 use crate::proxy::{escape, PlayerHandle, Proxy, SessionCmd};
 use lilac_protocol::minimessage;
-use lilac_protocol::packets::LiteralCommand;
+use lilac_protocol::packets::{Literal, LiteralCommand};
 use lilac_protocol::text::Component;
 use std::net::IpAddr;
 use std::sync::atomic::Ordering;
@@ -61,9 +61,33 @@ pub fn player_command(
             let lines = admin(proxy, &sender, &args);
             Some(Outcome::say(lines))
         }
-        _ => None,
+        _ => {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            match proxy
+                .plugins()
+                .run_command(proxy, &label, Some(player), &args)?
+            {
+                true => Some(Outcome::say(vec![])),
+                false => Some(Outcome::say(vec![proxy.chat("no-permission", &[])])),
+            }
+        }
     }
 }
+
+/// Sub-commands of /lilac that take more words after them.
+const LILAC_SUBS: &[(&str, &str, bool)] = &[
+    ("help", "lilac.admin", false),
+    ("stats", "lilac.admin", false),
+    ("reload", "lilac.admin", false),
+    ("list", "lilac.admin", false),
+    ("send", "lilac.admin", true),
+    ("kick", "lilac.admin", true),
+    ("alert", "lilac.admin", true),
+    ("lockdown", "lilac.admin", true),
+    ("plugins", "lilac.admin", true),
+    ("firewall", "lilac.firewall", true),
+    ("antivpn", "lilac.antivpn", true),
+];
 
 /// Commands to add to the client's command tree for this player, so they are
 /// suggested and not shown as unknown.
@@ -71,51 +95,192 @@ pub fn suggestions(proxy: &Proxy, player: &PlayerHandle) -> Vec<LiteralCommand> 
     let cfg = proxy.config();
     let mut out = Vec::new();
     if cfg.commands.server {
-        let servers = cfg
-            .servers
-            .iter()
-            .filter(|(name, s)| {
-                !s.restricted || proxy.has_permission(&player.info, &format!("lilac.server.{name}"))
-            })
-            .map(|(n, _)| n.clone())
+        let servers = visible_servers(proxy, player)
+            .into_iter()
+            .map(|n| Literal::new(&n, false))
             .collect();
         out.push(LiteralCommand {
             name: "server".into(),
             children: servers,
+            args: false,
         });
     }
     if cfg.commands.glist && proxy.has_permission(&player.info, "lilac.glist") {
         out.push(LiteralCommand {
             name: "glist".into(),
             children: vec![],
+            args: false,
         });
     }
-    let mut subs: Vec<String> = Vec::new();
-    if proxy.has_permission(&player.info, "lilac.admin") {
-        subs.extend(
-            [
-                "help", "stats", "reload", "list", "send", "kick", "alert", "lockdown",
-            ]
-            .map(String::from),
-        );
-    }
-    if proxy.has_permission(&player.info, "lilac.firewall") {
-        subs.push("firewall".into());
-    }
-    if proxy.has_permission(&player.info, "lilac.antivpn") {
-        subs.push("antivpn".into());
-    }
+    let subs: Vec<Literal> = LILAC_SUBS
+        .iter()
+        .filter(|(_, perm, _)| proxy.has_permission(&player.info, perm))
+        .map(|(name, _, args)| Literal::new(name, *args))
+        .collect();
     if !subs.is_empty() {
         out.push(LiteralCommand {
             name: "lilac".into(),
             children: subs.clone(),
+            args: false,
         });
         out.push(LiteralCommand {
             name: "rxc".into(),
             children: subs,
+            args: false,
+        });
+    }
+    for name in proxy.plugins().command_names(&player.info, |perm| {
+        proxy.has_permission(&player.info, perm)
+    }) {
+        out.push(LiteralCommand {
+            name,
+            children: vec![],
+            args: true,
         });
     }
     out
+}
+
+fn visible_servers(proxy: &Proxy, player: &PlayerHandle) -> Vec<String> {
+    proxy
+        .config()
+        .servers
+        .iter()
+        .filter(|(name, s)| {
+            !s.restricted || proxy.has_permission(&player.info, &format!("lilac.server.{name}"))
+        })
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// Suggestions for what the player has typed so far (with the leading slash).
+/// Returns where the replaced word starts and its length (UTF-16 units) and
+/// the matches, or `None` if the command is not the proxy's.
+pub fn complete(
+    proxy: &Arc<Proxy>,
+    player: &PlayerHandle,
+    text: &str,
+) -> Option<(usize, usize, Vec<String>)> {
+    let line = text.strip_prefix('/')?;
+    let words: Vec<&str> = line.split(' ').collect();
+    let label = words.first()?.to_ascii_lowercase();
+    let partial = *words.last()?;
+    let args = &words[1..];
+    if args.is_empty() {
+        return None; // still typing the command name; the client handles that
+    }
+    let start16 = text[..text.len() - partial.len()].encode_utf16().count();
+    let len16 = partial.encode_utf16().count();
+    let players = || {
+        proxy
+            .players
+            .iter()
+            .map(|p| p.info.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let ips = || {
+        let mut v: Vec<String> = proxy
+            .players
+            .iter()
+            .map(|p| p.info.ip.to_string())
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let candidates: Vec<String> = match label.as_str() {
+        "server" if proxy.config().commands.server && args.len() == 1 => {
+            visible_servers(proxy, player)
+        }
+        "lilac" | "rxc" => {
+            let sub = args[0].to_ascii_lowercase();
+            let allowed = |perm: &str| proxy.has_permission(&player.info, perm);
+            if args.len() == 1 {
+                LILAC_SUBS
+                    .iter()
+                    .filter(|(_, perm, _)| allowed(perm))
+                    .map(|(n, _, _)| n.to_string())
+                    .collect()
+            } else {
+                let pos = args.len() - 1; // index of the word being typed, after the sub-command
+                let servers = || proxy.config().servers.keys().cloned().collect::<Vec<_>>();
+                match (sub.as_str(), pos) {
+                    ("send", 1) if allowed("lilac.admin") => {
+                        let mut v = players();
+                        v.push("all".into());
+                        v
+                    }
+                    ("send", 2) if allowed("lilac.admin") => servers(),
+                    ("kick", 1) if allowed("lilac.admin") => players(),
+                    ("lockdown", 1) if allowed("lilac.admin") => vec!["on".into(), "off".into()],
+                    ("plugins", 1) if allowed("lilac.admin") => {
+                        vec!["list".into(), "reload".into()]
+                    }
+                    ("firewall" | "fw", 1) if allowed("lilac.firewall") => {
+                        ["add", "remove", "allow", "disallow", "list"]
+                            .map(String::from)
+                            .to_vec()
+                    }
+                    ("firewall" | "fw", 2) if allowed("lilac.firewall") => {
+                        match args[1].to_ascii_lowercase().as_str() {
+                            "remove" | "unblock" => proxy
+                                .shield
+                                .firewall
+                                .list()
+                                .into_iter()
+                                .map(|(ip, _)| ip.to_string())
+                                .collect(),
+                            "disallow" => proxy
+                                .shield
+                                .firewall
+                                .allowed_list()
+                                .into_iter()
+                                .map(|ip| ip.to_string())
+                                .collect(),
+                            "add" | "block" | "allow" => ips(),
+                            _ => vec![],
+                        }
+                    }
+                    ("firewall" | "fw", 3)
+                        if allowed("lilac.firewall") && args[1].eq_ignore_ascii_case("add") =>
+                    {
+                        ["60", "600", "3600", "86400"].map(String::from).to_vec()
+                    }
+                    ("antivpn" | "vpn", 1) if allowed("lilac.antivpn") => {
+                        ["status", "check", "allow", "deny", "remove", "clear-cache"]
+                            .map(String::from)
+                            .to_vec()
+                    }
+                    ("antivpn" | "vpn", 2) if allowed("lilac.antivpn") => {
+                        match args[1].to_ascii_lowercase().as_str() {
+                            "check" => ips(),
+                            "allow" | "deny" => {
+                                let mut v = ips();
+                                v.extend(players());
+                                v
+                            }
+                            "remove" => proxy.antivpn.list_entries(),
+                            _ => vec![],
+                        }
+                    }
+                    _ => vec![],
+                }
+            }
+        }
+        other => proxy.plugins().complete(
+            other,
+            player,
+            &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        )?,
+    };
+    let lower = partial.to_ascii_lowercase();
+    let mut matches: Vec<String> = candidates
+        .into_iter()
+        .filter(|c| c.to_ascii_lowercase().starts_with(&lower))
+        .collect();
+    matches.sort_unstable_by_key(|m| m.to_ascii_lowercase());
+    matches.dedup();
+    Some((start16, len16, matches))
 }
 
 fn server_command(proxy: &Arc<Proxy>, player: &PlayerHandle, args: &[&str]) -> Outcome {
@@ -191,6 +356,7 @@ const HELP: &[(&str, &str)] = &[
         "firewall add|remove <ip> [seconds]",
         "block or unblock an IP",
     ),
+    ("plugins [reload]", "list or reload the Lua plugins"),
     ("firewall allow|disallow <ip>", "let an IP skip every check"),
     ("firewall list", "show blocked IPs"),
     ("antivpn status|check <ip>|clear-cache", "AntiVPN tools"),
@@ -308,6 +474,29 @@ pub fn admin(proxy: &Arc<Proxy>, sender: &Sender, args: &[&str]) -> Vec<Componen
         },
         "firewall" | "fw" => firewall(proxy, rest),
         "antivpn" | "vpn" => antivpn(proxy, rest),
+        "plugins" | "pl" => match rest.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("reload") => {
+                proxy.plugins().reload();
+                let names = proxy.plugins().names();
+                vec![p(&format!(
+                    "<green>Reloaded {} plugins: {}",
+                    names.len(),
+                    escape(&names.join(", "))
+                ))]
+            }
+            _ => {
+                let names = proxy.plugins().names();
+                vec![p(&format!(
+                    "<gray>Plugins ({}): <white>{}",
+                    names.len(),
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        escape(&names.join(", "))
+                    }
+                ))]
+            }
+        },
         _ => vec![p("<red>Unknown command. Try /lilac help")],
     }
 }

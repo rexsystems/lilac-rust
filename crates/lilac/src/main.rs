@@ -6,6 +6,7 @@ mod commands;
 mod config;
 mod forwarding;
 mod initial;
+mod plugins;
 mod proxy;
 mod session;
 mod shield;
@@ -80,6 +81,8 @@ async fn run(config_path: PathBuf, data_dir: PathBuf) -> Result<()> {
             "AntiVPN is enabled but no service or GeoIP database is set up, so it does nothing"
         );
     }
+
+    proxy.plugins().load_all();
 
     let listener = TcpListener::bind(&bind)
         .await
@@ -157,7 +160,16 @@ async fn console(proxy: Arc<Proxy>, stop: tokio::sync::mpsc::Sender<()>) {
                 words.remove(0);
             }
             "glist" => words[0] = "list",
-            _ => {}
+            label => {
+                let args: Vec<String> = words[1..].iter().map(|w| w.to_string()).collect();
+                if proxy
+                    .plugins()
+                    .run_command(&proxy, label, None, &args)
+                    .is_some()
+                {
+                    continue;
+                }
+            }
         }
         for c in commands::admin(&proxy, &commands::Sender::Console, &words) {
             println!("{}", c.plain());

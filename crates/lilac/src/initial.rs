@@ -2,6 +2,7 @@
 
 use crate::auth;
 use crate::backend::{self, Backend, ConnectError};
+use crate::plugins::PingInfo;
 use crate::proxy::{PlayerHandle, PlayerInfo, Proxy};
 use crate::session::Session;
 use crate::shield::antivpn::Verdict;
@@ -92,16 +93,25 @@ async fn legacy_ping(proxy: &Arc<Proxy>, conn: &mut Conn) -> Result<()> {
         return Ok(());
     }
     let cfg = proxy.config();
-    let motd = minimessage::parse(&cfg.motd.join("\n"))
+    let mut ping = PingInfo {
+        ip: conn.ip.to_string(),
+        version: 127,
+        motd: cfg.motd.join("\n"),
+        version_name: format!("Lilac {}", version::range_label()),
+        online: proxy.players.len() as i64,
+        max: cfg.max_players as i64,
+    };
+    proxy.plugins().on_ping(&mut ping);
+    let motd = minimessage::parse(&ping.motd)
         .to_legacy()
         .replace('\n', " ");
     let fields = [
         "§1".to_string(),
-        "127".into(),
-        format!("Lilac {}", version::range_label()),
+        ping.version.to_string(),
+        ping.version_name,
         motd,
-        proxy.players.len().to_string(),
-        cfg.max_players.to_string(),
+        ping.online.to_string(),
+        ping.max.to_string(),
     ];
     let s = fields.join("\0");
     let units: Vec<u16> = s.encode_utf16().collect();
@@ -220,15 +230,24 @@ async fn status(proxy: &Arc<Proxy>, conn: &mut Conn, hs: &Handshake) -> Result<(
     } else {
         version::MAX
     };
-    let motd = minimessage::parse(&cfg.motd.join("\n"));
     let name = if cfg.show_version_range {
         format!("Lilac {}", version::range_label())
     } else {
         "Lilac".to_string()
     };
+    let mut ping = PingInfo {
+        ip: conn.ip.to_string(),
+        version: v,
+        motd: cfg.motd.join("\n"),
+        version_name: name,
+        online: proxy.players.len() as i64,
+        max: cfg.max_players as i64,
+    };
+    proxy.plugins().on_ping(&mut ping);
+    let motd = minimessage::parse(&ping.motd);
     let mut resp = json!({
-        "version": { "name": name, "protocol": v },
-        "players": { "max": cfg.max_players, "online": proxy.players.len(), "sample": [] },
+        "version": { "name": ping.version_name, "protocol": ping.version },
+        "players": { "max": ping.max, "online": ping.online, "sample": [] },
         "description": motd.to_json(v),
         "enforcesSecureChat": false,
     });
@@ -396,6 +415,13 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
     if proxy.players.contains_key(&uuid) || proxy.find_player(&name).is_some() {
         return kick_login(conn, v, &proxy.text("already-online", &[])).await;
     }
+    if let Some(reason) = proxy
+        .plugins()
+        .on_login(&name, &uuid.to_string(), conn.ip, v)
+    {
+        tracing::info!("{name} ({}) was turned away by a plugin", conn.ip);
+        return kick_login(conn, v, &minimessage::parse(&reason)).await;
+    }
 
     // Compression from here on.
     if let Some(t) = cfg.compression() {
@@ -527,9 +553,11 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
     );
     conn.reader.set_max_frame(MAX_FRAME);
 
-    let session = Session::new(proxy.clone(), handle, rx, conn, backend, state);
+    proxy.plugins().on_join(&handle);
+    let session = Session::new(proxy.clone(), handle.clone(), rx, conn, backend, state);
     session.run().await;
     proxy.players.remove(&uuid);
+    proxy.plugins().on_leave(&handle);
     tracing::info!("{name} left");
     drop(guard);
     Ok(())

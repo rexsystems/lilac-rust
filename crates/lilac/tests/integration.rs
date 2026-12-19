@@ -50,6 +50,18 @@ impl Drop for Lilac {
 
 impl Lilac {
     async fn start(extra: &str, backend_port: u16) -> Lilac {
+        // A port picked here can be taken by another test before Lilac binds
+        // it, so wait for Lilac to say it is listening and retry otherwise.
+        for _ in 0..5 {
+            if let Some(l) = Self::try_start(extra, backend_port).await {
+                return l;
+            }
+        }
+        panic!("Lilac did not start");
+    }
+
+    async fn try_start(extra: &str, backend_port: u16) -> Option<Lilac> {
+        use std::io::BufRead as _;
         let port = free_port();
         let dir = std::env::temp_dir().join(format!("lilac-it-{}", rand_u64()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -67,23 +79,39 @@ impl Lilac {
         };
         let cfg = format!("bind: 127.0.0.1:{port}\n{online}{servers}{extra}\n");
         std::fs::write(dir.join("lilac.yml"), cfg).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_lilac"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lilac"))
             .arg("--config")
             .arg(dir.join("lilac.yml"))
             .arg("--data")
             .arg(dir.join("data"))
+            .env("NO_COLOR", "1")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        for _ in 0..400 {
-            if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-                break;
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut lines = std::io::BufReader::new(stdout).lines();
+            let mut sent = false;
+            for line in lines.by_ref().map_while(Result::ok) {
+                if !sent && line.contains("listening on") {
+                    let _ = tx.send(());
+                    sent = true;
+                }
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        let ready =
+            tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(20)).is_ok())
+                .await
+                .unwrap();
+        let mut lilac = Lilac { child, port };
+        if !ready {
+            let _ = lilac.child.kill();
+            return None;
         }
-        Lilac { child, port }
+        Some(lilac)
     }
 
     fn console(&mut self, line: &str) {
@@ -730,4 +758,104 @@ async fn minecraft_26_4_server_switch() {
     );
     assert_eq!(b.await.unwrap().name, "Alex", "server b got the player");
     a.abort();
+}
+
+async fn ping_json(port: u16) -> serde_json::Value {
+    let s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut p = Peer::new(s);
+    let mut body = Vec::new();
+    Handshake {
+        protocol: V1_20_4,
+        host: "localhost".into(),
+        port,
+        next_state: 1,
+    }
+    .write(&mut body);
+    p.w.queue(0, &body);
+    p.w.queue(0, &[]);
+    p.w.flush().await.unwrap();
+    let resp = p.read().await.unwrap();
+    serde_json::from_str(resp.reader().string(32767).unwrap()).unwrap()
+}
+
+/// Ask the proxy for tab completions as a 1.8 client and return the matches.
+async fn tab_complete_1_8(p: &mut Peer, text: &str) -> Vec<String> {
+    let mut body = Vec::new();
+    body.put_string(text);
+    body.push(0); // no looked-at block
+    let id = id_of(
+        State::Play,
+        Direction::Serverbound,
+        V1_8,
+        PacketKind::TabCompleteRequest,
+    )
+    .unwrap();
+    p.w.send(id, &body).await.unwrap();
+    let want = id_of(
+        State::Play,
+        Direction::Clientbound,
+        V1_8,
+        PacketKind::TabCompleteResponse,
+    )
+    .unwrap();
+    loop {
+        let pk = p.read().await.expect("tab completion answer");
+        if pk.id == want {
+            let mut r = pk.reader();
+            let n = r.varint().unwrap();
+            return (0..n)
+                .map(|_| r.string(32767).unwrap().to_string())
+                .collect();
+        }
+    }
+}
+
+#[tokio::test]
+async fn plugins_maintenance_and_tab_completion() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bport = listener.local_addr().unwrap().port();
+    let be = tokio::spawn(backend(listener, V1_8, None));
+    let mut lilac = Lilac::start(
+        "forwarding: { mode: none, secret: '' }\npermissions: { admins: [Steve] }\nantibot: { reconnect: { mode: off } }",
+        bport,
+    )
+    .await;
+
+    // The bundled maintenance plugin, driven from the console.
+    lilac.console("maintenance on");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let json = ping_json(lilac.port).await;
+    assert_eq!(json["version"]["protocol"], -1, "{json}");
+    assert_eq!(json["version"]["name"], "Maintenance");
+    assert!(
+        json["description"].to_string().contains("back soon"),
+        "{json}"
+    );
+    match join(lilac.port, V1_8, "Alex").await {
+        JoinResult::Kicked(r) => assert!(r.contains("Maintenance"), "{r}"),
+        _ => panic!("maintenance let Alex in"),
+    }
+    // Steve is an admin, so he has the bypass permission.
+    let (res, peer) = join_peer(lilac.port, V1_8, "Steve").await;
+    assert!(matches!(res, JoinResult::Joined));
+    let mut peer = peer.unwrap();
+
+    // Suggestions for /lilac arguments and for a plugin command.
+    let m = tab_complete_1_8(&mut peer, "/lilac send ").await;
+    assert_eq!(m, ["all", "Steve"]);
+    let m = tab_complete_1_8(&mut peer, "/lilac send Steve ").await;
+    assert_eq!(m, ["main"]);
+    let m = tab_complete_1_8(&mut peer, "/lilac lockdown o").await;
+    assert_eq!(m, ["off", "on"]);
+    let m = tab_complete_1_8(&mut peer, "/msg st").await;
+    assert_eq!(m, ["Steve"]);
+    let m = tab_complete_1_8(&mut peer, "/maintenance ").await;
+    assert_eq!(m, ["add", "list", "off", "on", "remove"]);
+
+    lilac.console("maintenance off");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let json = ping_json(lilac.port).await;
+    assert_ne!(json["version"]["protocol"], -1);
+    drop(peer);
+    let _ = be.await;
 }
