@@ -62,12 +62,14 @@ versions! {
     V26_1 = 775 => "26.1",
     V26_2 = 776 => "26.2",
     V26_3 = 777 => "26.3",
+    V26_4 = 778 => "26.4",
+    V26_4_1 = 779 => "26.4.1",
 }
 
 /// Oldest supported protocol.
 pub const MIN: ProtocolVersion = V1_8;
 /// Newest supported protocol.
-pub const MAX: ProtocolVersion = V26_3;
+pub const MAX: ProtocolVersion = V26_4_1;
 
 /// True if Lilac can proxy this protocol version.
 pub fn is_supported(v: ProtocolVersion) -> bool {
@@ -100,9 +102,9 @@ mod tests {
     fn sorted_and_lookup() {
         assert!(SUPPORTED.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(is_supported(V1_8));
-        assert!(is_supported(V26_3));
+        assert!(is_supported(V26_4_1));
         assert!(!is_supported(46));
         assert_eq!(name(V1_20_2), Some("1.20.2"));
-        assert_eq!(range_label(), "1.8-26.3");
+        assert_eq!(range_label(), "1.8-26.4.1");
     }
 }

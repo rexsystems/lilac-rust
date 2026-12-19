@@ -448,6 +448,13 @@ impl<'a> Session<'a> {
                     Some(PacketKind::Login) if self.legacy_switch() => {
                         return self.on_join_game(p).await
                     }
+                    Some(PacketKind::Commands) => {
+                        let extra = commands::suggestions(&self.proxy, &self.handle);
+                        if let Some(body) = packets::add_literal_commands(p.body(), &extra) {
+                            self.conn.writer.queue(p.id, &body);
+                            return Flow::Continue;
+                        }
+                    }
                     _ => {}
                 }
                 if self.legacy_switch() {

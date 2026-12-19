@@ -34,6 +34,8 @@ pub struct PlayerInfo {
     pub version: ProtocolVersion,
     /// Host the player typed, without port or mod markers.
     pub host: String,
+    /// 26.4+ connection properties ("?key=value"), passed on to the backend.
+    pub host_suffix: String,
     pub properties: Vec<Property>,
 }
 

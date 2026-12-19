@@ -20,8 +20,11 @@ impl Handshake {
     pub fn read(r: &mut Reader) -> Result<Self> {
         let protocol = r.varint()?;
         // Real hostnames are short; BungeeCord style forwarding data is longer,
-        // but players never send that. 255 covers every valid host name.
-        let host = r.string(255)?.to_string();
+        // but players never send that. 255 covers every valid host name; 26.4
+        // clients may add "?key=value" connection properties, up to 1024.
+        let host = r
+            .string(if protocol >= V26_4 { 1024 } else { 255 })?
+            .to_string();
         let port = r.u16()?;
         let next_state = r.varint()?;
         Ok(Self {
@@ -122,6 +125,8 @@ impl LoginStart {
 }
 
 pub struct EncryptionRequest<'a> {
+    /// 26.4+ only.
+    pub salt: i64,
     pub server_id: &'a str,
     pub public_key: &'a [u8],
     pub verify_token: &'a [u8],
@@ -130,6 +135,13 @@ pub struct EncryptionRequest<'a> {
 
 impl EncryptionRequest<'_> {
     pub fn write(&self, v: ProtocolVersion, out: &mut Vec<u8>) {
+        if v >= V26_4 {
+            out.put_i64(self.salt);
+            out.put_string(self.server_id);
+            out.put_byte_array(self.public_key);
+            out.put_bool(self.should_authenticate);
+            return;
+        }
         out.put_string(self.server_id);
         out.put_byte_array(self.public_key);
         out.put_byte_array(self.verify_token);
@@ -147,6 +159,11 @@ pub enum Verification {
         salt: i64,
         signature: Vec<u8>,
     },
+    /// 26.4+: the client's X25519 key and its digest over the exchange.
+    KeyExchange {
+        client_key: Vec<u8>,
+        digest: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +174,14 @@ pub struct EncryptionResponse {
 
 impl EncryptionResponse {
     pub fn read(r: &mut Reader, v: ProtocolVersion) -> Result<Self> {
+        if v >= V26_4 {
+            let client_key = r.byte_array(384)?.to_vec();
+            let digest = r.take(32)?.to_vec();
+            return Ok(Self {
+                shared_secret: Vec::new(),
+                verification: Verification::KeyExchange { client_key, digest },
+            });
+        }
         let shared_secret = r.byte_array(256)?.to_vec();
         let verification = if !(V1_19..V1_19_3).contains(&v) || r.bool()? {
             Verification::Token(r.byte_array(256)?.to_vec())
@@ -178,7 +203,13 @@ pub struct LoginSuccess<'a> {
     pub name: &'a str,
     pub properties: &'a [Property],
     pub session_id: Uuid,
+    /// 26.4+: [`OPTION_ENCRYPTION`] / [`OPTION_COMPRESSION`] that start after this packet.
+    pub options: u8,
 }
+
+/// 26.4+ connection options (login success and "apply options").
+pub const OPTION_ENCRYPTION: u8 = 0x01;
+pub const OPTION_COMPRESSION: u8 = 0x02;
 
 impl LoginSuccess<'_> {
     pub fn write(&self, v: ProtocolVersion, out: &mut Vec<u8>) {
@@ -196,6 +227,9 @@ impl LoginSuccess<'_> {
         }
         if v >= V26_2 {
             out.put_uuid(&self.session_id);
+        }
+        if v >= V26_4 {
+            out.put_u8(self.options);
         }
     }
 }
@@ -602,6 +636,76 @@ pub fn write_player_list_remove(out: &mut Vec<u8>, ids: &[Uuid], v: ProtocolVers
     }
 }
 
+// ---------------------------------------------------------------- command suggestions (1.13+)
+
+/// A literal command to add to the client's command tree, with literal sub-commands.
+#[derive(Debug, Clone)]
+pub struct LiteralCommand {
+    pub name: String,
+    pub children: Vec<String>,
+}
+
+const NODE_LITERAL: u8 = 0x01;
+const NODE_EXECUTABLE: u8 = 0x04;
+
+/// Add literal commands to a "commands" packet so the client suggests them and
+/// does not show them as unknown. Only literal nodes are added, which encode the
+/// same way in every version. Returns `None` if the packet is not in the shape
+/// vanilla servers send (root node first), in which case it is left alone.
+pub fn add_literal_commands(body: &[u8], commands: &[LiteralCommand]) -> Option<Vec<u8>> {
+    // Vanilla writes the root first, so the packet ends with root index 0, a single zero byte.
+    if commands.is_empty() || body.last() != Some(&0) {
+        return None;
+    }
+    let mut r = Reader::new(&body[..body.len() - 1]);
+    let count = r.len(1 << 20).ok()?;
+    let flags = r.u8().ok()?;
+    if count == 0 || flags & 0x03 != 0 || flags & 0x08 != 0 {
+        return None;
+    }
+    let child_count = r.len(1 << 20).ok()?;
+    let mut root_children = Vec::with_capacity(child_count);
+    for _ in 0..child_count {
+        root_children.push(r.varint().ok()?);
+    }
+    let other_nodes = r.rest();
+
+    // Lay out the new nodes after the existing ones.
+    let mut next = count as i32;
+    let mut new_nodes = Vec::new();
+    for cmd in commands {
+        let own = next;
+        let kids: Vec<i32> = (0..cmd.children.len() as i32)
+            .map(|i| own + 1 + i)
+            .collect();
+        next += 1 + kids.len() as i32;
+        root_children.push(own);
+        new_nodes.put_u8(NODE_LITERAL | NODE_EXECUTABLE);
+        new_nodes.put_varint(kids.len() as i32);
+        for k in &kids {
+            new_nodes.put_varint(*k);
+        }
+        new_nodes.put_string(&cmd.name);
+        for child in &cmd.children {
+            new_nodes.put_u8(NODE_LITERAL | NODE_EXECUTABLE);
+            new_nodes.put_varint(0);
+            new_nodes.put_string(child);
+        }
+    }
+
+    let mut out = Vec::with_capacity(body.len() + new_nodes.len() + 16);
+    out.put_varint(next);
+    out.put_u8(flags);
+    out.put_varint(root_children.len() as i32);
+    for c in &root_children {
+        out.put_varint(*c);
+    }
+    out.put_slice(other_nodes);
+    out.put_slice(&new_nodes);
+    out.put_varint(0);
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,7 +717,7 @@ mod tests {
             uuid: Some(Uuid::from_u128(7)),
             key: None,
         };
-        for v in [V1_8, V1_19, V1_19_1, V1_19_3, V1_20_2, V26_3] {
+        for v in [V1_8, V1_19, V1_19_1, V1_19_3, V1_20_2, V26_3, V26_4_1] {
             let mut b = Vec::new();
             ls.write(v, &mut b);
             let back = LoginStart::read(&mut Reader::new(&b), v).unwrap();
@@ -622,6 +726,50 @@ mod tests {
                 assert_eq!(back.uuid, ls.uuid);
             }
         }
+    }
+
+    #[test]
+    fn literal_commands_are_added_to_the_root() {
+        // root -> [1], node 1 = literal "spawn"
+        let mut b = Vec::new();
+        b.put_varint(2);
+        b.put_u8(0);
+        b.put_varint(1);
+        b.put_varint(1);
+        b.put_u8(0x05);
+        b.put_varint(0);
+        b.put_string("spawn");
+        b.put_varint(0);
+        let cmds = [LiteralCommand {
+            name: "server".into(),
+            children: vec!["lobby".into(), "pvp".into()],
+        }];
+        let out = add_literal_commands(&b, &cmds).unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(r.varint().unwrap(), 5);
+        assert_eq!(r.u8().unwrap(), 0);
+        assert_eq!(r.varint().unwrap(), 2);
+        assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (1, 2));
+        // old node 1
+        assert_eq!(r.u8().unwrap(), 0x05);
+        assert_eq!(r.varint().unwrap(), 0);
+        assert_eq!(r.string(16).unwrap(), "spawn");
+        // server -> [3, 4]
+        assert_eq!(r.u8().unwrap(), 0x05);
+        assert_eq!(r.varint().unwrap(), 2);
+        assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (3, 4));
+        assert_eq!(r.string(16).unwrap(), "server");
+        for name in ["lobby", "pvp"] {
+            assert_eq!(r.u8().unwrap(), 0x05);
+            assert_eq!(r.varint().unwrap(), 0);
+            assert_eq!(r.string(16).unwrap(), name);
+        }
+        assert_eq!(r.varint().unwrap(), 0);
+        assert_eq!(r.remaining(), 0);
+        // A root that is not first is left alone.
+        let mut odd = b.clone();
+        *odd.last_mut().unwrap() = 1;
+        assert!(add_literal_commands(&odd, &cmds).is_none());
     }
 
     #[test]

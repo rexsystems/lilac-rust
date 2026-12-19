@@ -9,7 +9,7 @@ Minecraft protocol). Everything else in Lilac is written from scratch.
 import re
 import sys
 
-MAX_VERSION = 777  # 26.3
+MAX_VERSION = 779  # 26.4.1
 
 proto_src = open(sys.argv[1]).read()
 const_src = open(sys.argv[2]).read()

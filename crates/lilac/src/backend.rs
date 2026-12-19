@@ -9,6 +9,8 @@ use lilac_protocol::codec::{PacketReader, PacketWriter};
 use lilac_protocol::packets::{
     write_login_plugin_response, Handshake, LoginPluginRequest, LoginStart,
 };
+use lilac_protocol::packets::{OPTION_COMPRESSION, OPTION_ENCRYPTION};
+use lilac_protocol::version::V26_4;
 use lilac_protocol::{id_of, kind_of, text, Direction, PacketKind, State};
 use std::time::Duration;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -19,6 +21,9 @@ pub struct Backend {
     pub server: String,
     pub reader: PacketReader<OwnedReadHalf>,
     pub writer: PacketWriter<OwnedWriteHalf>,
+    /// 26.4+: compression we start once our login acknowledgement is sent.
+    after_ack: Option<usize>,
+    compression_level: u32,
 }
 
 /// Why a backend refused or failed.
@@ -68,18 +73,19 @@ pub async fn connect(
     let mut writer = PacketWriter::new(w);
     let v = info.version;
 
+    let real_host = format!("{}{}", info.host, info.host_suffix);
     let host = match cfg.forwarding.mode {
         ForwardingMode::Legacy => {
-            forwarding::legacy_host(&info.host, info.ip, info.uuid, &info.properties, None)
+            forwarding::legacy_host(&real_host, info.ip, info.uuid, &info.properties, None)
         }
         ForwardingMode::Bungeeguard => forwarding::legacy_host(
-            &info.host,
+            &real_host,
             info.ip,
             info.uuid,
             &info.properties,
             Some(&cfg.forwarding.secret),
         ),
-        ForwardingMode::Modern | ForwardingMode::None => info.host.clone(),
+        ForwardingMode::Modern | ForwardingMode::None => real_host.clone(),
     };
     let mut body = Vec::new();
     Handshake {
@@ -112,6 +118,8 @@ pub async fn connect(
         .await
         .context("backend closed the connection")?;
 
+    let mut pending: Option<usize> = None;
+    let mut after_ack: Option<usize> = None;
     let result = timeout(Duration::from_secs(10), async {
         loop {
             let p = reader.read().await.context("backend connection failed")?.ok_or_else(|| anyhow!("backend closed the connection"))?;
@@ -119,8 +127,29 @@ pub async fn connect(
                 Some(PacketKind::SetCompression) => {
                     let threshold = p.reader().varint()?;
                     let t = (threshold >= 0).then_some(threshold as usize);
-                    reader.set_compression(t);
-                    writer.set_compression(t, cfg.compression_level);
+                    if v >= V26_4 {
+                        // 26.4+: only announced; the server says later when it starts.
+                        pending = t;
+                    } else {
+                        reader.set_compression(t);
+                        writer.set_compression(t, cfg.compression_level);
+                    }
+                }
+                Some(PacketKind::ApplyOptions) => {
+                    let options = p.reader().u8()?;
+                    if options & OPTION_ENCRYPTION != 0 {
+                        bail!("the server is in online mode; set online-mode=false on it, Lilac checks accounts")
+                    }
+                    let id = id_of(State::Login, Direction::Serverbound, v, PacketKind::OptionsApplied).unwrap_or(5);
+                    if options & OPTION_COMPRESSION != 0 {
+                        // The vanilla client compresses everything if no threshold was announced.
+                        let t = Some(pending.unwrap_or(0));
+                        reader.set_compression(t);
+                        writer.send(id, &[]).await?;
+                        writer.set_compression(t, cfg.compression_level);
+                    } else {
+                        writer.send(id, &[]).await?;
+                    }
                 }
                 Some(PacketKind::EncryptionRequest) => {
                     bail!("the server is in online mode; set online-mode=false on it, Lilac checks accounts")
@@ -150,7 +179,21 @@ pub async fn connect(
                     let reason = text::field_plain(&mut p.reader(), v, true);
                     return Ok(Err(ConnectError::Kicked(reason)));
                 }
-                Some(PacketKind::LoginSuccess) => return Ok(Ok(())),
+                Some(PacketKind::LoginSuccess) => {
+                    if v >= V26_4 {
+                        // The last byte holds the options that start after this packet.
+                        let options = p.body().last().copied().unwrap_or(0);
+                        if options & OPTION_ENCRYPTION != 0 {
+                            bail!("the server is in online mode; set online-mode=false on it, Lilac checks accounts")
+                        }
+                        if options & OPTION_COMPRESSION != 0 && writer.compression().is_none() {
+                            let t = Some(pending.unwrap_or(0));
+                            reader.set_compression(t);
+                            after_ack = t;
+                        }
+                    }
+                    return Ok(Ok(()));
+                }
                 _ => bail!("backend sent an unexpected packet 0x{:02x} during login", p.id),
             }
         }
@@ -162,6 +205,8 @@ pub async fn connect(
             server: server.to_string(),
             reader,
             writer,
+            after_ack,
+            compression_level: cfg.compression_level,
         }),
         Ok(Err(kick)) => Err(kick),
         Err(e) => Err(ConnectError::Failed(e)),
@@ -178,6 +223,10 @@ impl Backend {
             PacketKind::LoginAcknowledged,
         )
         .unwrap_or(3);
-        self.writer.send(id, &[]).await
+        self.writer.send(id, &[]).await?;
+        if let Some(t) = self.after_ack.take() {
+            self.writer.set_compression(Some(t), self.compression_level);
+        }
+        Ok(())
     }
 }

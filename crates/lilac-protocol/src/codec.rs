@@ -127,7 +127,12 @@ impl<R: AsyncRead + Unpin> PacketReader<R> {
 
     /// Turn on decryption. Bytes that are already buffered are decrypted too.
     pub fn enable_encryption(&mut self, key: &[u8; 16]) {
-        let mut dec = Dec::new(key.into(), key.into());
+        self.enable_encryption_iv(key, key);
+    }
+
+    /// Same with a separate IV (the 26.4+ key exchange).
+    pub fn enable_encryption_iv(&mut self, key: &[u8; 16], iv: &[u8; 16]) {
+        let mut dec = Dec::new(key.into(), iv.into());
         decrypt(&mut dec, &mut self.buf);
         self.cipher = Some(dec);
     }
@@ -284,7 +289,12 @@ impl<W: AsyncWrite + Unpin> PacketWriter<W> {
     }
 
     pub fn enable_encryption(&mut self, key: &[u8; 16]) {
-        self.cipher = Some(Enc::new(key.into(), key.into()));
+        self.enable_encryption_iv(key, key);
+    }
+
+    /// Same with a separate IV (the 26.4+ key exchange).
+    pub fn enable_encryption_iv(&mut self, key: &[u8; 16], iv: &[u8; 16]) {
+        self.cipher = Some(Enc::new(key.into(), iv.into()));
     }
 
     pub fn set_compression(&mut self, threshold: Option<usize>, level: u32) {

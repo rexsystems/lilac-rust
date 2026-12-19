@@ -34,6 +34,17 @@ function startBackend (version, port, entityId, log) {
     const old = { gameMode: 0, dimension: 0, difficulty: 2, maxPlayers: 20, levelType: 'default', reducedDebugInfo: false }
     const login = { ...(mcData.loginPacket ?? old), entityId }
     client.write('login', login)
+    if (mcData.version['>=']('1.13')) {
+      // A tiny command tree with one command, like a real server sends.
+      const flags = (type, exec) => ({ unused: 0, has_custom_suggestions: 0, has_redirect_node: 0, has_command: exec, command_node_type: type })
+      client.write('declare_commands', {
+        nodes: [
+          { flags: flags(0, 0), children: [1] },
+          { flags: flags(1, 1), children: [], extraNodeData: { name: 'spawn' } }
+        ],
+        rootIndex: 0
+      })
+    }
     const onChat = (data) => server.chats.push(data.message ?? data.command)
     client.on('chat', onChat)
     client.on('chat_message', onChat)
@@ -109,8 +120,23 @@ async function testVersion (version) {
     // 1. Join: the first priority server's join game arrives.
     const c = join_(version, 'Tester')
     clients.push(c)
+    const commandsSeen = mcDataLoader(version).version['>=']('1.13')
+      ? waitFor(c, (n) => n === 'declare_commands', 'command tree')
+      : null
     const login1 = await waitFor(c, (n) => n === 'login', 'join game from server a')
     if (login1.entityId !== 1001) throw new Error(`expected server a, got entity ${login1.entityId}`)
+
+    // 1b. The command tree now suggests /server with the server names (1.13+).
+    if (commandsSeen) {
+      const tree = await commandsSeen
+      const names = tree.nodes.map((n) => n.extraNodeData?.name).filter(Boolean)
+      const root = tree.nodes[tree.rootIndex]
+      const top = root.children.map((i) => tree.nodes[i].extraNodeData?.name)
+      for (const want of ['spawn', 'server', 'lilac']) {
+        if (!top.includes(want)) throw new Error(`command tree is missing /${want} (has ${top})`)
+      }
+      if (!names.includes('a') || !names.includes('b')) throw new Error('command tree is missing the server names')
+    }
 
     // 2. Chat reaches the backend (after the fast-chat window).
     await sleep(500)

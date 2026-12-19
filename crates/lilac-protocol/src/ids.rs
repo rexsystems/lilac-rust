@@ -105,6 +105,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 43),
             (775, 44),
             (777, 45),
+            (778, 46),
         ],
     ),
     (
@@ -130,6 +131,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 48),
             (775, 49),
             (777, 50),
+            (778, 51),
         ],
     ),
     (
@@ -173,6 +175,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 80),
             (775, 82),
             (777, 84),
+            (778, 85),
         ],
     ),
     (
@@ -188,6 +191,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (762, 11),
             (764, 10),
             (770, 9),
+            (778, 10),
         ],
     ),
     (
@@ -226,6 +230,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (762, 15),
             (764, 16),
             (770, 15),
+            (778, 16),
         ],
     ),
     (
@@ -252,6 +257,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 104),
             (775, 106),
             (777, 108),
+            (778, 109),
         ],
     ),
     (
@@ -278,6 +284,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 108),
             (775, 110),
             (777, 112),
+            (778, 113),
         ],
     ),
     (
@@ -292,6 +299,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 77),
             (775, 79),
             (777, 80),
+            (778, 81),
         ],
     ),
     (
@@ -318,6 +326,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 96),
             (775, 98),
             (777, 100),
+            (778, 101),
         ],
     ),
     (
@@ -344,6 +353,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 107),
             (775, 109),
             (777, 111),
+            (778, 112),
         ],
     ),
     (
@@ -366,6 +376,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (764, 24),
             (766, 25),
             (770, 24),
+            (778, 25),
         ],
     ),
     (
@@ -389,6 +400,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (766, 29),
             (770, 28),
             (773, 32),
+            (778, 33),
         ],
     ),
     (
@@ -416,6 +428,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 112),
             (775, 114),
             (777, 116),
+            (778, 117),
         ],
     ),
     (
@@ -429,6 +442,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (762, 14),
             (764, 15),
             (770, 14),
+            (778, 15),
         ],
     ),
     (
@@ -449,6 +463,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 110),
             (775, 112),
             (777, 114),
+            (778, 115),
         ],
     ),
     (
@@ -469,6 +484,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 113),
             (775, 115),
             (777, 117),
+            (778, 118),
         ],
     ),
     (
@@ -488,6 +504,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 119),
             (775, 121),
             (777, 124),
+            (778, 125),
         ],
     ),
     (
@@ -518,6 +535,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 120),
             (775, 122),
             (777, 125),
+            (778, 126),
         ],
     ),
     (
@@ -541,6 +559,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (766, 31),
             (770, 30),
             (773, 34),
+            (778, 35),
         ],
     ),
     (
@@ -558,6 +577,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (762, 16),
             (764, 17),
             (770, 16),
+            (778, 17),
         ],
     ),
     (
@@ -579,6 +599,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (770, 34),
             (773, 38),
             (777, 39),
+            (778, 40),
         ],
     ),
     (
@@ -602,6 +623,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 93),
             (775, 95),
             (777, 97),
+            (778, 98),
         ],
     ),
     (
@@ -621,6 +643,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 84),
             (775, 86),
             (777, 88),
+            (778, 89),
         ],
     ),
     (
@@ -637,6 +660,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 67),
             (775, 69),
             (777, 70),
+            (778, 71),
         ],
     ),
     (
@@ -653,6 +677,7 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 68),
             (775, 70),
             (777, 71),
+            (778, 72),
         ],
     ),
     (
@@ -668,13 +693,14 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 116),
             (775, 118),
             (777, 120),
+            (778, 121),
         ],
     ),
     (
         State::Play,
         Direction::Clientbound,
         PacketKind::CookieRequest,
-        &[(766, 22), (770, 21)],
+        &[(766, 22), (770, 21), (778, 22)],
     ),
     (
         State::Play,
@@ -687,37 +713,59 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
             (773, 118),
             (775, 120),
             (777, 122),
+            (778, 123),
         ],
     ),
     (
         State::Play,
         Direction::Clientbound,
         PacketKind::Transfer,
-        &[(766, 115), (768, 122), (773, 127), (775, 129), (777, 132)],
+        &[
+            (766, 115),
+            (768, 122),
+            (773, 127),
+            (775, 129),
+            (777, 132),
+            (778, 133),
+        ],
     ),
     (
         State::Play,
         Direction::Clientbound,
         PacketKind::DisconnectReportDetails,
-        &[(767, 122), (768, 129), (773, 134), (775, 136), (777, 139)],
+        &[
+            (767, 122),
+            (768, 129),
+            (773, 134),
+            (775, 136),
+            (777, 139),
+            (778, 140),
+        ],
     ),
     (
         State::Play,
         Direction::Clientbound,
         PacketKind::ServerLinks,
-        &[(767, 123), (768, 130), (773, 135), (775, 137), (777, 140)],
+        &[
+            (767, 123),
+            (768, 130),
+            (773, 135),
+            (775, 137),
+            (777, 140),
+            (778, 141),
+        ],
     ),
     (
         State::Play,
         Direction::Clientbound,
         PacketKind::ClearDialog,
-        &[(771, 132), (773, 137), (775, 139), (777, 142)],
+        &[(771, 132), (773, 137), (775, 139), (777, 142), (778, 143)],
     ),
     (
         State::Play,
         Direction::Clientbound,
         PacketKind::ShowDialog,
-        &[(771, 133), (773, 138), (775, 140), (777, 143)],
+        &[(771, 133), (773, 138), (775, 140), (777, 143), (778, 144)],
     ),
     (
         State::Play,
@@ -915,6 +963,12 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
     ),
     (
         State::Login,
+        Direction::Clientbound,
+        PacketKind::ApplyOptions,
+        &[(778, 6)],
+    ),
+    (
+        State::Login,
         Direction::Serverbound,
         PacketKind::LoginRequest,
         &[(47, 0)],
@@ -942,6 +996,12 @@ pub(crate) static TABLE: &[(State, Direction, PacketKind, &[(i32, i32)])] = &[
         Direction::Serverbound,
         PacketKind::CookieResponse,
         &[(766, 4)],
+    ),
+    (
+        State::Login,
+        Direction::Serverbound,
+        PacketKind::OptionsApplied,
+        &[(778, 5)],
     ),
     (
         State::Configuration,

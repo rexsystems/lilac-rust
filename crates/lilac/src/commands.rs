@@ -2,6 +2,7 @@
 
 use crate::proxy::{escape, PlayerHandle, Proxy, SessionCmd};
 use lilac_protocol::minimessage;
+use lilac_protocol::packets::LiteralCommand;
 use lilac_protocol::text::Component;
 use std::net::IpAddr;
 use std::sync::atomic::Ordering;
@@ -62,6 +63,59 @@ pub fn player_command(
         }
         _ => None,
     }
+}
+
+/// Commands to add to the client's command tree for this player, so they are
+/// suggested and not shown as unknown.
+pub fn suggestions(proxy: &Proxy, player: &PlayerHandle) -> Vec<LiteralCommand> {
+    let cfg = proxy.config();
+    let mut out = Vec::new();
+    if cfg.commands.server {
+        let servers = cfg
+            .servers
+            .iter()
+            .filter(|(name, s)| {
+                !s.restricted || proxy.has_permission(&player.info, &format!("lilac.server.{name}"))
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        out.push(LiteralCommand {
+            name: "server".into(),
+            children: servers,
+        });
+    }
+    if cfg.commands.glist && proxy.has_permission(&player.info, "lilac.glist") {
+        out.push(LiteralCommand {
+            name: "glist".into(),
+            children: vec![],
+        });
+    }
+    let mut subs: Vec<String> = Vec::new();
+    if proxy.has_permission(&player.info, "lilac.admin") {
+        subs.extend(
+            [
+                "help", "stats", "reload", "list", "send", "kick", "alert", "lockdown",
+            ]
+            .map(String::from),
+        );
+    }
+    if proxy.has_permission(&player.info, "lilac.firewall") {
+        subs.push("firewall".into());
+    }
+    if proxy.has_permission(&player.info, "lilac.antivpn") {
+        subs.push("antivpn".into());
+    }
+    if !subs.is_empty() {
+        out.push(LiteralCommand {
+            name: "lilac".into(),
+            children: subs.clone(),
+        });
+        out.push(LiteralCommand {
+            name: "rxc".into(),
+            children: subs,
+        });
+    }
+    out
 }
 
 fn server_command(proxy: &Arc<Proxy>, player: &PlayerHandle, args: &[&str]) -> Outcome {

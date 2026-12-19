@@ -54,6 +54,9 @@ impl KeyPair {
                     bail!("verify token does not match");
                 }
             }
+            Verification::KeyExchange { .. } => {
+                bail!("26.4 key exchange sent to the RSA handshake")
+            }
             Verification::Signed { salt, signature } => {
                 let key = player_key
                     .ok_or_else(|| anyhow!("signed verify token without a player key"))?;
@@ -133,12 +136,16 @@ impl GameProfile {
 /// Ask Mojang whether this player really logged in. `None` means "not authenticated".
 pub async fn has_joined(
     http: &reqwest::Client,
+    base: &str,
     name: &str,
     hash: &str,
     ip: Option<IpAddr>,
 ) -> Result<Option<GameProfile>> {
-    let mut url =
-        reqwest::Url::parse("https://sessionserver.mojang.com/session/minecraft/hasJoined")?;
+    let mut url = reqwest::Url::parse(&format!(
+        "{}/session/minecraft/hasJoined",
+        base.trim_end_matches('/')
+    ))
+    .context("session-server is not a valid URL")?;
     url.query_pairs_mut()
         .append_pair("username", name)
         .append_pair("serverId", hash);
@@ -199,5 +206,227 @@ mod tests {
             .finish_handshake(&enc_secret, &Verification::Token(enc_token), &token, None)
             .unwrap();
         assert_eq!(got, secret);
+    }
+}
+
+// ---------------------------------------------------------------- 26.4+ key exchange
+
+/// Server side of the X25519 key exchange that Minecraft 26.4 uses instead of RSA.
+///
+/// The proxy is side "A" and the client side "B". Both derive one AES key and IV
+/// per direction, the session server hash and an integrity digest from the shared
+/// secret with HKDF-SHA256, as BungeeCord and the vanilla server do.
+pub struct KeyExchange {
+    secret: x25519_dalek::StaticSecret,
+    pub public_der: Vec<u8>,
+    pub salt: i64,
+    authenticate: bool,
+    version: i32,
+}
+
+pub struct SessionKeys {
+    pub integrity_digest: [u8; 32],
+    pub auth_hash: String,
+    pub server_to_client: ([u8; 16], [u8; 16]),
+    pub client_to_server: ([u8; 16], [u8; 16]),
+}
+
+/// Name the proxy uses for itself; sent to the client as the server id.
+pub const KEX_SERVER_NAME: &str = "server";
+const X25519_SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00,
+];
+const HKDF_SALT: [i64; 3] = [
+    3195254534265565831,
+    8302438179253405948,
+    6794457759077931664,
+];
+
+fn x25519_der(key: &[u8; 32]) -> Vec<u8> {
+    let mut v = X25519_SPKI_PREFIX.to_vec();
+    v.extend_from_slice(key);
+    v
+}
+
+fn hmac256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).expect("hmac takes any key length");
+    for p in parts {
+        mac.update(p);
+    }
+    mac.finalize().into_bytes().into()
+}
+
+/// HKDF-Expand for one block of output.
+fn hkdf_expand(prk: &[u8], info: &str, len: usize) -> Vec<u8> {
+    hmac256(prk, &[info.as_bytes(), &[1]])[..len].to_vec()
+}
+
+/// RFC 4648 base32 with the "extended hex" alphabet, no padding.
+pub fn base32_hex(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
+    let mut out = String::new();
+    let (mut buffer, mut bits) = (0u64, 0u32);
+    for &b in data {
+        buffer = (buffer << 8) | b as u64;
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(ALPHABET[((buffer >> bits) & 0x1F) as usize] as char);
+        }
+    }
+    out
+}
+
+/// `java.util.Random`, which the protocol uses to derive the IVs.
+struct JavaRandom(u64);
+
+impl JavaRandom {
+    fn new(seed: i64) -> Self {
+        JavaRandom((seed as u64 ^ 0x5DEECE66D) & ((1 << 48) - 1))
+    }
+
+    fn next_int(&mut self) -> i32 {
+        self.0 = (self.0.wrapping_mul(0x5DEECE66D).wrapping_add(0xB)) & ((1 << 48) - 1);
+        (self.0 >> 16) as i32
+    }
+
+    fn next_bytes(&mut self, out: &mut [u8]) {
+        let mut i = 0;
+        while i < out.len() {
+            let mut rnd = self.next_int();
+            for _ in 0..(out.len() - i).min(4) {
+                out[i] = rnd as u8;
+                rnd >>= 8;
+                i += 1;
+            }
+        }
+    }
+}
+
+/// `java.util.Arrays.hashCode(byte[])`.
+fn java_array_hash(data: &[u8]) -> i32 {
+    data.iter().fold(1i32, |h, &b| {
+        h.wrapping_mul(31).wrapping_add(b as i8 as i32)
+    })
+}
+
+impl KeyExchange {
+    pub fn new(version: i32, authenticate: bool) -> Self {
+        let secret = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let public = x25519_dalek::PublicKey::from(&secret);
+        Self {
+            public_der: x25519_der(public.as_bytes()),
+            secret,
+            salt: rand::random(),
+            authenticate,
+            version,
+        }
+    }
+
+    /// Work out the session keys from the client's public key (X.509 encoded).
+    pub fn derive(&self, client_name: &str, client_der: &[u8]) -> Result<SessionKeys> {
+        if client_der.len() != 44 || client_der[..12] != X25519_SPKI_PREFIX {
+            bail!("client key is not an X25519 key");
+        }
+        let client_raw: [u8; 32] = client_der[12..].try_into().unwrap();
+        let shared = self
+            .secret
+            .diffie_hellman(&x25519_dalek::PublicKey::from(client_raw));
+        if !shared.was_contributory() {
+            bail!("client key has a small order");
+        }
+        let mut salt = self.salt.to_be_bytes().to_vec();
+        for s in HKDF_SALT {
+            salt.extend_from_slice(&s.to_be_bytes());
+        }
+        let prk = hmac256(&salt, &[shared.as_bytes()]);
+        let conn = format!(
+            "a={KEX_SERVER_NAME};b={client_name};protocol={}",
+            self.version
+        );
+        let auth = format!("a={KEX_SERVER_NAME};b={client_name}");
+        let a_to_b: [u8; 16] = hkdf_expand(&prk, &format!("a_to_b;{conn}"), 16)
+            .try_into()
+            .unwrap();
+        let b_to_a: [u8; 16] = hkdf_expand(&prk, &format!("b_to_a;{conn}"), 16)
+            .try_into()
+            .unwrap();
+        let auth_key = hkdf_expand(&prk, &format!("authenticate;{auth}"), 32);
+        let verify_key = hkdf_expand(&prk, &format!("verify;{auth}"), 32);
+
+        let integrity_digest = hmac256(
+            &verify_key,
+            &[
+                &self.version.to_be_bytes(),
+                b"+",
+                &self.salt.to_be_bytes(),
+                b"+",
+                &[if self.authenticate { 1 } else { 2 }],
+                b"+",
+                KEX_SERVER_NAME.as_bytes(),
+                b"+",
+                &self.public_der,
+                b"+",
+                client_name.as_bytes(),
+                b"+",
+                client_der,
+            ],
+        );
+        let auth_digest = hmac256(&auth_key, &[&self.public_der, b"+", client_der]);
+        let auth_hash = base32_hex(&auth_digest[..25]);
+
+        let mut ivs = JavaRandom::new(java_array_hash(&integrity_digest) as i64);
+        let mut s2c_iv = [0u8; 16];
+        let mut c2s_iv = [0u8; 16];
+        ivs.next_bytes(&mut s2c_iv);
+        ivs.next_bytes(&mut c2s_iv);
+        Ok(SessionKeys {
+            integrity_digest,
+            auth_hash,
+            server_to_client: (a_to_b, s2c_iv),
+            client_to_server: (b_to_a, c2s_iv),
+        })
+    }
+}
+
+/// Compare without leaking where the first difference is.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod kex_tests {
+    use super::*;
+
+    #[test]
+    fn hkdf_and_base32_vectors() {
+        // RFC 5869 test case 1 (extract) and test case 3 (expand), as in BungeeCord's tests.
+        let ikm = [0x0bu8; 22];
+        let salt: Vec<u8> = (0u8..=0x0c).collect();
+        let prk = hmac256(&salt, &[&ikm]);
+        assert_eq!(
+            hex(&prk),
+            "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
+        );
+        let prk = hmac256(&[0u8; 32], &[&ikm]);
+        assert_eq!(
+            hex(&hkdf_expand(&prk, "", 32)),
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d"
+        );
+        assert_eq!(base32_hex(b"fooba"), "CPNMUOJ1");
+        assert_eq!(base32_hex(&[0u8; 25]).len(), 40);
+    }
+
+    #[test]
+    fn java_random_matches_java() {
+        // new java.util.Random(42).nextInt() == -1170105035
+        assert_eq!(JavaRandom::new(42).next_int(), -1170105035);
+        // Arrays.hashCode(new byte[]{1, -1}) == 31 * (31 + 1) - 1 == 991
+        assert_eq!(java_array_hash(&[1, 0xFF]), 991);
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
     }
 }

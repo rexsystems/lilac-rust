@@ -5,13 +5,16 @@ Lilac is a Minecraft Java Edition proxy written from scratch in Rust, in the spi
 Velocity do (one address, many backend servers, `/server` to move between them) and has
 FlameCord-style protection built in: an antibot, AntiVPN, an IP firewall and lockdown.
 
-It accepts clients from **1.8 up to 26.3** and needs no Java.
+It accepts clients from **1.8 up to 26.4.1** and needs no Java.
 
 ## Features
 
 - **Proxy:** server switching for every version (configuration phase on 1.20.2+, join game and
   respawn on older clients), fallback to the next server when one kicks or crashes, forced hosts,
   restricted servers, compression and encryption, online mode with Mojang session checks
+  (including the X25519 key exchange that Minecraft 26.4 introduced)
+- **Command suggestions:** `/server` with your server names, `/glist` and `/lilac` are added to the
+  client's command list on 1.13+, so they are suggested and not shown in red
 - **Forwarding:** Velocity modern forwarding, BungeeCord legacy forwarding, BungeeGuard
 - **Antibot:** connection and join rate limits per IP, open connection limit, account limit per IP,
   reconnect check, nickname filter (pattern, blacklist, similar-name bursts), shared register
@@ -88,15 +91,18 @@ The binary is `target/release/lilac`. Rust 1.82 or newer.
 ## Tests
 
 ```bash
-cargo test                      # unit tests and integration tests against the real binary
+cargo test                      # unit tests and integration tests against the real binary (Java 11+ for the 26.4 test)
 cd tests/e2e && npm ci && node run.mjs   # real protocol clients and servers, 16 versions
 ```
 
 The end-to-end test starts two backend servers and Lilac for each version from 1.8.8 to 26.1,
-joins, chats, uses `/server` to switch back and forth, and checks that a bot that chats right
-after joining is kicked. The integration tests cover modern and BungeeGuard forwarding,
-the configuration phase, server list ping, the nickname filter, rate limits and the firewall,
-the reconnect check and lockdown. Everything runs on 127.0.0.1 with offline accounts.
+joins, checks that the command list suggests `/server` (1.13+), chats, uses `/server` to switch
+back and forth, and checks that a bot that chats right after joining is kicked. The integration
+tests cover modern and BungeeGuard forwarding, the configuration phase, server list ping, the
+nickname filter, rate limits and the firewall, the reconnect check and lockdown, and 26.4:
+the new compression start on both sides, a server switch, and the X25519 online-mode login
+against an independent Java client (`tests/kex/KexClient.java`) with a local session server.
+Everything runs on 127.0.0.1.
 
 ## How it is built
 
@@ -110,9 +116,7 @@ the reconnect check and lockdown. Everything runs on 127.0.0.1 with offline acco
 ## Not there yet
 
 - BungeeCord and Velocity plugins are Java and can't run here.
-- `/server` and `/lilac` are not added to the client's command suggestions, so the client shows
-  them in red; they still work when you send them.
-- Minecraft 26.4 changed the login and compression handshake and is not supported yet.
+- Arguments after `/lilac` sub-commands (player names, IPs) are not suggested yet.
 
 ## License
 

@@ -18,6 +18,16 @@ use uuid::Uuid;
 
 const V1_20_4: i32 = 765;
 const V1_8: i32 = 47;
+const V26_4_1: i32 = 779;
+
+/// How a 26.4 backend turns compression on.
+#[derive(Clone, Copy)]
+enum Compress26 {
+    /// Flag in login success (what a vanilla server does without encryption).
+    InLoginSuccess,
+    /// A separate "apply options" packet before login success.
+    ApplyOptions,
+}
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -43,9 +53,19 @@ impl Lilac {
         let port = free_port();
         let dir = std::env::temp_dir().join(format!("lilac-it-{}", rand_u64()));
         std::fs::create_dir_all(&dir).unwrap();
-        let cfg = format!(
-            "bind: 127.0.0.1:{port}\nonline-mode: false\nservers:\n  main: {{ address: 127.0.0.1:{backend_port} }}\npriorities: [main]\n{extra}\n"
-        );
+        let online = if extra.contains("online-mode:") {
+            ""
+        } else {
+            "online-mode: false\n"
+        };
+        let servers = if extra.contains("servers:") {
+            String::new()
+        } else {
+            format!(
+                "servers:\n  main: {{ address: 127.0.0.1:{backend_port} }}\npriorities: [main]\n"
+            )
+        };
+        let cfg = format!("bind: 127.0.0.1:{port}\n{online}{servers}{extra}\n");
         std::fs::write(dir.join("lilac.yml"), cfg).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_lilac"))
             .arg("--config")
@@ -57,7 +77,7 @@ impl Lilac {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        for _ in 0..100 {
+        for _ in 0..400 {
             if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
                 break;
             }
@@ -118,6 +138,15 @@ struct Seen {
 /// A backend that speaks just enough protocol: optional Velocity forwarding,
 /// login success, (1.20.2+) configuration, then a join game packet.
 async fn backend(listener: TcpListener, v: i32, velocity_secret: Option<&'static str>) -> Seen {
+    backend_with(listener, v, velocity_secret, Compress26::InLoginSuccess).await
+}
+
+async fn backend_with(
+    listener: TcpListener,
+    v: i32,
+    velocity_secret: Option<&'static str>,
+    mode: Compress26,
+) -> Seen {
     let (s, _) = listener.accept().await.unwrap();
     let mut p = Peer::new(s);
     let hs = p.read().await.unwrap();
@@ -163,6 +192,22 @@ async fn backend(listener: TcpListener, v: i32, velocity_secret: Option<&'static
         let name = r.string(16).unwrap().to_string();
         seen.forwarded = Some((ip, uuid, name));
     }
+    let mut compress_after_success = false;
+    if v >= 778 {
+        // Announce a threshold; 26.4 starts compressing only when told so.
+        let mut t = Vec::new();
+        t.put_varint(64);
+        p.w.send(3, &t).await.unwrap();
+        if let Compress26::ApplyOptions = mode {
+            p.w.send(6, &[2]).await.unwrap();
+            p.w.set_compression(Some(64), 4);
+            let ack = p.read().await.unwrap();
+            assert_eq!(ack.id, 5, "options applied");
+            p.r.set_compression(Some(64));
+        } else {
+            compress_after_success = true;
+        }
+    }
     // Login success.
     let mut body = Vec::new();
     if v >= 735 {
@@ -174,9 +219,24 @@ async fn backend(listener: TcpListener, v: i32, velocity_secret: Option<&'static
     if v >= 759 {
         body.put_varint(0);
     }
+    if (766..768).contains(&v) {
+        body.put_bool(true);
+    }
+    if v >= 776 {
+        body.put_uuid(&Uuid::from_u128(99));
+    }
+    if v >= 778 {
+        body.put_u8(if compress_after_success { 2 } else { 0 });
+    }
     p.w.send(2, &body).await.unwrap();
+    if compress_after_success {
+        p.w.set_compression(Some(64), 4);
+    }
     if v >= 764 {
         let ack = p.read().await.unwrap();
+        if compress_after_success {
+            p.r.set_compression(Some(64));
+        }
         assert_eq!(
             ack.id,
             id_of(
@@ -233,8 +293,12 @@ enum JoinResult {
 }
 
 async fn join(port: u16, v: i32, name: &str) -> JoinResult {
+    join_peer(port, v, name).await.0
+}
+
+async fn join_peer(port: u16, v: i32, name: &str) -> (JoinResult, Option<Peer>) {
     let Ok(s) = TcpStream::connect(("127.0.0.1", port)).await else {
-        return JoinResult::Closed;
+        return (JoinResult::Closed, None);
     };
     let mut p = Peer::new(s);
     let mut body = Vec::new();
@@ -255,21 +319,32 @@ async fn join(port: u16, v: i32, name: &str) -> JoinResult {
     .write(v, &mut body);
     p.w.queue(0, &body);
     if p.w.flush().await.is_err() {
-        return JoinResult::Closed;
+        return (JoinResult::Closed, None);
     }
+    let mut announced: Option<usize> = None;
+    let mut compress_after_ack = false;
     loop {
         let Some(pk) = p.read().await else {
-            return JoinResult::Closed;
+            return (JoinResult::Closed, None);
         };
+        // 26.4: the options byte at the end of login success says compression starts now.
+        if v >= 778 && pk.id == 2 && pk.body().last() == Some(&2) {
+            p.r.set_compression(Some(announced.unwrap_or(0)));
+            compress_after_ack = true;
+        }
         match (pk.id, v >= 764) {
             (0, _) => {
                 let reason = pk.reader().string(262144).unwrap_or_default().to_string();
-                return JoinResult::Kicked(reason);
+                return (JoinResult::Kicked(reason), None);
             }
             (3, _) => {
                 let t = pk.reader().varint().unwrap();
-                p.r.set_compression(Some(t as usize));
-                p.w.set_compression(Some(t as usize), 4);
+                if v >= 778 {
+                    announced = Some(t as usize);
+                } else {
+                    p.r.set_compression(Some(t as usize));
+                    p.w.set_compression(Some(t as usize), 4);
+                }
             }
             (2, true) => {
                 p.w.send(
@@ -284,6 +359,9 @@ async fn join(port: u16, v: i32, name: &str) -> JoinResult {
                 )
                 .await
                 .unwrap();
+                if compress_after_ack {
+                    p.w.set_compression(announced, 4);
+                }
                 // Configuration: answer the finish packet, then expect join game.
                 let fin = p.read().await.unwrap();
                 assert_eq!(
@@ -313,7 +391,7 @@ async fn join(port: u16, v: i32, name: &str) -> JoinResult {
                     jg.id,
                     id_of(State::Play, Direction::Clientbound, v, PacketKind::Login).unwrap()
                 );
-                return JoinResult::Joined;
+                return (JoinResult::Joined, Some(p));
             }
             (2, false) => {
                 let jg = p.read().await.unwrap();
@@ -321,7 +399,7 @@ async fn join(port: u16, v: i32, name: &str) -> JoinResult {
                     jg.id,
                     id_of(State::Play, Direction::Clientbound, v, PacketKind::Login).unwrap()
                 );
-                return JoinResult::Joined;
+                return (JoinResult::Joined, Some(p));
             }
             (id, _) => panic!("unexpected login packet {id}"),
         }
@@ -330,8 +408,8 @@ async fn join(port: u16, v: i32, name: &str) -> JoinResult {
 
 #[tokio::test]
 async fn modern_forwarding_and_configuration() {
-    let bport = free_port();
-    let listener = TcpListener::bind(("127.0.0.1", bport)).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bport = listener.local_addr().unwrap().port();
     let be = tokio::spawn(backend(listener, V1_20_4, Some("testsecret")));
     let lilac = Lilac::start("forwarding: { mode: modern, secret: testsecret }", bport).await;
     assert!(matches!(
@@ -352,8 +430,8 @@ async fn modern_forwarding_and_configuration() {
 
 #[tokio::test]
 async fn bungeeguard_forwarding_on_1_8() {
-    let bport = free_port();
-    let listener = TcpListener::bind(("127.0.0.1", bport)).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bport = listener.local_addr().unwrap().port();
     let be = tokio::spawn(backend(listener, V1_8, None));
     let lilac = Lilac::start(
         "forwarding: { mode: bungeeguard, secret: guardtoken }\ncompression-threshold: 64",
@@ -433,8 +511,8 @@ async fn antibot_kicks_and_firewall() {
 
 #[tokio::test]
 async fn reconnect_check_and_lockdown() {
-    let bport = free_port();
-    let listener = TcpListener::bind(("127.0.0.1", bport)).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bport = listener.local_addr().unwrap().port();
     let be = tokio::spawn(backend(listener, V1_20_4, None));
     let mut lilac = Lilac::start(
         "forwarding: { mode: none, secret: '' }\nantibot:\n  reconnect: { mode: always, min-delay-ms: 200, max-delay-seconds: 10 }",
@@ -464,7 +542,192 @@ async fn reconnect_check_and_lockdown() {
 async fn unsupported_version_gets_a_clear_message() {
     let lilac = Lilac::start("forwarding: { mode: none, secret: '' }", free_port()).await;
     match join(lilac.port, 5, "Steve").await {
-        JoinResult::Kicked(r) => assert!(r.contains("1.8-26.3"), "{r}"),
+        JoinResult::Kicked(r) => assert!(r.contains("1.8-26.4.1"), "{r}"),
         _ => panic!("old protocol was not kicked"),
     }
+}
+
+#[tokio::test]
+async fn minecraft_26_4_compression_both_ways() {
+    for mode in [Compress26::InLoginSuccess, Compress26::ApplyOptions] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bport = listener.local_addr().unwrap().port();
+        let be = tokio::spawn(backend_with(listener, V26_4_1, Some("s"), mode));
+        let lilac = Lilac::start(
+            "forwarding: { mode: modern, secret: s }\ncompression-threshold: 32",
+            bport,
+        )
+        .await;
+        assert!(matches!(
+            join(lilac.port, V26_4_1, "Alex").await,
+            JoinResult::Joined
+        ));
+        let seen = be.await.unwrap();
+        assert_eq!(seen.forwarded.unwrap().2, "Alex");
+    }
+}
+
+/// A fake session server: answers one hasJoined request and reports the serverId it got.
+async fn session_server(listener: TcpListener) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut s, _) = listener.accept().await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n = s.read(&mut buf).await.unwrap();
+    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+    let line = req.lines().next().unwrap_or_default().to_string();
+    let server_id = line
+        .split(['?', '&', ' '])
+        .find_map(|kv| kv.strip_prefix("serverId="))
+        .unwrap_or_default()
+        .to_string();
+    let body = r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch","properties":[]}"#;
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(resp.as_bytes()).await.unwrap();
+    server_id
+}
+
+#[tokio::test]
+async fn minecraft_26_4_online_mode_key_exchange() {
+    // Needs Java 11+ for the independent client; skipped where it is missing.
+    if Command::new("java").arg("-version").output().is_err() {
+        eprintln!("java not found, skipping");
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bport = listener.local_addr().unwrap().port();
+    let be = tokio::spawn(backend(listener, V26_4_1, Some("s")));
+    let sessions = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sport = sessions.local_addr().unwrap().port();
+    let ss = tokio::spawn(session_server(sessions));
+    let lilac = Lilac::start(
+        &format!(
+            "online-mode: true\nsession-server: http://127.0.0.1:{sport}\ncompression-threshold: -1\nforwarding: {{ mode: modern, secret: s }}"
+        ),
+        bport,
+    )
+    .await;
+    let client = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/kex/KexClient.java"
+    );
+    let port = lilac.port.to_string();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new("java")
+            .args([client, &port, &V26_4_1.to_string(), "Notch"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        out.status.success() && stdout.contains("OK"),
+        "client failed:\n{stdout}\n{stderr}"
+    );
+    let client_hash = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("HASH "))
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        ss.await.unwrap(),
+        client_hash,
+        "proxy and client agree on the session hash"
+    );
+    let seen = be.await.unwrap();
+    let (_, uuid, name) = seen.forwarded.unwrap();
+    assert_eq!(name, "Notch");
+    assert_eq!(
+        uuid.simple().to_string(),
+        "069a79f444e94726a5befca90e38aaf5",
+        "profile from the session server"
+    );
+}
+
+#[tokio::test]
+async fn minecraft_26_4_server_switch() {
+    let v = V26_4_1;
+    let la = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lb = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (pa, pb) = (
+        la.local_addr().unwrap().port(),
+        lb.local_addr().unwrap().port(),
+    );
+    let a = tokio::spawn(backend_with(la, v, None, Compress26::InLoginSuccess));
+    let b = tokio::spawn(backend_with(lb, v, None, Compress26::ApplyOptions));
+    let lilac = Lilac::start(
+        &format!("forwarding: {{ mode: none, secret: '' }}\ncompression-threshold: 16\nservers:\n  a: {{ address: 127.0.0.1:{pa} }}\n  b: {{ address: 127.0.0.1:{pb} }}\npriorities: [a]"),
+        pa,
+    )
+    .await;
+    let (res, peer) = join_peer(lilac.port, v, "Alex").await;
+    assert!(matches!(res, JoinResult::Joined));
+    let mut p = peer.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await; // past the fast-chat window
+    let mut body = Vec::new();
+    body.put_string("server b");
+    let cmd = id_of(
+        State::Play,
+        Direction::Serverbound,
+        v,
+        PacketKind::UnsignedClientCommand,
+    )
+    .unwrap();
+    p.w.send(cmd, &body).await.unwrap();
+    // The proxy says it is connecting, then sends the client back to configuration.
+    let start = id_of(
+        State::Play,
+        Direction::Clientbound,
+        v,
+        PacketKind::StartConfiguration,
+    )
+    .unwrap();
+    loop {
+        let pk = p.read().await.expect("start configuration");
+        if pk.id == start {
+            break;
+        }
+    }
+    let ack = id_of(
+        State::Play,
+        Direction::Serverbound,
+        v,
+        PacketKind::StartConfiguration,
+    )
+    .unwrap();
+    p.w.send(ack, &[]).await.unwrap();
+    let fin = p.read().await.unwrap();
+    assert_eq!(
+        fin.id,
+        id_of(
+            State::Configuration,
+            Direction::Clientbound,
+            v,
+            PacketKind::FinishConfiguration
+        )
+        .unwrap()
+    );
+    p.w.send(
+        id_of(
+            State::Configuration,
+            Direction::Serverbound,
+            v,
+            PacketKind::FinishConfiguration,
+        )
+        .unwrap(),
+        &[],
+    )
+    .await
+    .unwrap();
+    let jg = p.read().await.unwrap();
+    assert_eq!(
+        jg.id,
+        id_of(State::Play, Direction::Clientbound, v, PacketKind::Login).unwrap()
+    );
+    assert_eq!(b.await.unwrap().name, "Alex", "server b got the player");
+    a.abort();
 }

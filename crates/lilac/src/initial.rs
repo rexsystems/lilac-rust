@@ -11,7 +11,7 @@ use lilac_protocol::buf::Writer;
 use lilac_protocol::codec::{Packet, PacketReader, PacketWriter, MAX_FRAME};
 use lilac_protocol::packets::{
     write_login_kick, EncryptionRequest, EncryptionResponse, Handshake, LoginStart, LoginSuccess,
-    Property,
+    Property, Verification, OPTION_COMPRESSION, OPTION_ENCRYPTION,
 };
 use lilac_protocol::text::Component;
 use lilac_protocol::{id_of, minimessage, version, Direction, PacketKind, State};
@@ -34,6 +34,8 @@ pub struct Conn {
     pub reader: PacketReader<OwnedReadHalf>,
     pub writer: PacketWriter<OwnedWriteHalf>,
     pub ip: IpAddr,
+    /// 26.4+: keys agreed on but not switched on yet.
+    pending_keys: Option<auth::SessionKeys>,
 }
 
 pub async fn handle(proxy: Arc<Proxy>, stream: TcpStream, addr: SocketAddr, guard: ConnGuard) {
@@ -45,6 +47,7 @@ pub async fn handle(proxy: Arc<Proxy>, stream: TcpStream, addr: SocketAddr, guar
         reader,
         writer: PacketWriter::new(w),
         ip: addr.ip(),
+        pending_keys: None,
     };
     if let Err(e) = run(&proxy, &mut conn, guard).await {
         tracing::debug!("[{}] {e:#}", addr);
@@ -111,9 +114,91 @@ async fn legacy_ping(proxy: &Arc<Proxy>, conn: &mut Conn) -> Result<()> {
     Ok(())
 }
 
+/// 26.4+ connection properties after the host ("?key=value&..."), kept for the backend.
+fn host_suffix(raw: &str, v: i32) -> String {
+    let host = raw.split('\0').next().unwrap_or("");
+    match host.find('?') {
+        Some(i) if v >= version::V26_4 => host[i..].to_string(),
+        _ => String::new(),
+    }
+}
+
+/// RSA key exchange (up to 26.3). Returns the session server hash.
+async fn rsa_exchange(
+    proxy: &Arc<Proxy>,
+    conn: &mut Conn,
+    v: i32,
+    player_key: Option<&lilac_protocol::packets::PlayerKey>,
+    deadline: Instant,
+) -> Result<String> {
+    let token: [u8; 4] = rand::random();
+    let mut body = Vec::new();
+    EncryptionRequest {
+        salt: 0,
+        server_id: "",
+        public_key: &proxy.keys.public_der,
+        verify_token: &token,
+        should_authenticate: true,
+    }
+    .write(v, &mut body);
+    let id = id_of(
+        State::Login,
+        Direction::Clientbound,
+        v,
+        PacketKind::EncryptionRequest,
+    )
+    .unwrap_or(1);
+    conn.writer.send(id, &body).await?;
+    let p = read_login_packet(conn, PacketKind::EncryptionResponse, v, deadline).await?;
+    let resp = EncryptionResponse::read(&mut p.reader(), v).context("bad encryption response")?;
+    let secret =
+        proxy
+            .keys
+            .finish_handshake(&resp.shared_secret, &resp.verification, &token, player_key)?;
+    conn.reader.enable_encryption(&secret);
+    conn.writer.enable_encryption(&secret);
+    Ok(auth::server_hash("", &secret, &proxy.keys.public_der))
+}
+
+/// X25519 key exchange (26.4+). Returns the session server hash; the keys are
+/// kept in `conn` until the client confirms with "options applied".
+async fn key_exchange(conn: &mut Conn, v: i32, name: &str, deadline: Instant) -> Result<String> {
+    let kex = auth::KeyExchange::new(v, true);
+    let mut body = Vec::new();
+    EncryptionRequest {
+        salt: kex.salt,
+        server_id: auth::KEX_SERVER_NAME,
+        public_key: &kex.public_der,
+        verify_token: &[],
+        should_authenticate: true,
+    }
+    .write(v, &mut body);
+    let id = id_of(
+        State::Login,
+        Direction::Clientbound,
+        v,
+        PacketKind::EncryptionRequest,
+    )
+    .unwrap_or(1);
+    conn.writer.send(id, &body).await?;
+    let p = read_login_packet(conn, PacketKind::EncryptionResponse, v, deadline).await?;
+    let resp = EncryptionResponse::read(&mut p.reader(), v).context("bad encryption response")?;
+    let Verification::KeyExchange { client_key, digest } = resp.verification else {
+        bail!("expected a key exchange response");
+    };
+    let keys = kex.derive(name, &client_key)?;
+    if !auth::constant_time_eq(&keys.integrity_digest, &digest) {
+        bail!("key exchange digest does not match");
+    }
+    let hash = keys.auth_hash.clone();
+    conn.pending_keys = Some(keys);
+    Ok(hash)
+}
+
 fn clean_host(raw: &str) -> String {
     // Forge appends "\0FML\0" (or FML2/FML3); some clients add a trailing dot.
     let host = raw.split('\0').next().unwrap_or("");
+    let host = host.split('?').next().unwrap_or("");
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
@@ -255,60 +340,54 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
 
     // Authenticate.
     let (uuid, name, properties) = if cfg.online_mode {
-        let token: [u8; 4] = rand::random();
-        let mut body = Vec::new();
-        EncryptionRequest {
-            server_id: "",
-            public_key: &proxy.keys.public_der,
-            verify_token: &token,
-            should_authenticate: true,
-        }
-        .write(v, &mut body);
-        let id = id_of(
-            State::Login,
-            Direction::Clientbound,
-            v,
-            PacketKind::EncryptionRequest,
-        )
-        .unwrap_or(1);
-        conn.writer.send(id, &body).await?;
-        let p = read_login_packet(conn, PacketKind::EncryptionResponse, v, deadline).await?;
-        let resp =
-            EncryptionResponse::read(&mut p.reader(), v).context("bad encryption response")?;
-        let secret = proxy.keys.finish_handshake(
-            &resp.shared_secret,
-            &resp.verification,
-            &token,
-            start.key.as_ref(),
-        )?;
-        conn.reader.enable_encryption(&secret);
-        conn.writer.enable_encryption(&secret);
-        let hash = auth::server_hash("", &secret, &proxy.keys.public_der);
-        let ip = cfg.prevent_proxy_connections.then_some(conn.ip);
-        let profile = match auth::has_joined(&proxy.http, &name, &hash, ip).await {
-            Ok(Some(p)) => p,
-            Ok(None) => {
-                return kick_login(
-                    conn,
-                    v,
-                    &minimessage::parse(
-                        "<red>Failed to verify your account. Restart your game and try again.",
-                    ),
-                )
-                .await;
-            }
-            Err(e) => {
-                tracing::warn!("Mojang session check failed for {name}: {e:#}");
-                return kick_login(
-                    conn,
-                    v,
-                    &minimessage::parse(
-                        "<red>Could not reach the Minecraft login servers. Try again soon.",
-                    ),
-                )
-                .await;
-            }
+        let hash = if v >= version::V26_4 {
+            key_exchange(conn, v, &name, deadline).await?
+        } else {
+            rsa_exchange(proxy, conn, v, start.key.as_ref(), deadline).await?
         };
+        let ip = cfg.prevent_proxy_connections.then_some(conn.ip);
+        let profile =
+            match auth::has_joined(&proxy.http, &cfg.session_server, &name, &hash, ip).await {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    return kick_login(
+                        conn,
+                        v,
+                        &minimessage::parse(
+                            "<red>Failed to verify your account. Restart your game and try again.",
+                        ),
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    tracing::warn!("Session check failed for {name}: {e:#}");
+                    return kick_login(
+                        conn,
+                        v,
+                        &minimessage::parse(
+                            "<red>Could not reach the Minecraft login servers. Try again soon.",
+                        ),
+                    )
+                    .await;
+                }
+            };
+        if v >= version::V26_4 {
+            // 26.4+: encryption starts only once the client confirms it.
+            let finish = conn.pending_keys.take().expect("set by the key exchange");
+            let id = id_of(
+                State::Login,
+                Direction::Clientbound,
+                v,
+                PacketKind::ApplyOptions,
+            )
+            .unwrap_or(6);
+            conn.writer.send(id, &[OPTION_ENCRYPTION]).await?;
+            read_login_packet(conn, PacketKind::OptionsApplied, v, deadline).await?;
+            conn.reader
+                .enable_encryption_iv(&finish.client_to_server.0, &finish.client_to_server.1);
+            conn.writer
+                .enable_encryption_iv(&finish.server_to_client.0, &finish.server_to_client.1);
+        }
         (profile.uuid()?, profile.name, profile.properties)
     } else {
         (auth::offline_uuid(&name), name, Vec::<Property>::new())
@@ -330,8 +409,11 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         )
         .unwrap_or(3);
         conn.writer.send(id, &body).await?;
-        conn.writer.set_compression(Some(t), cfg.compression_level);
-        conn.reader.set_compression(Some(t));
+        // 26.4+ only announces the threshold here; it starts with login success.
+        if v < version::V26_4 {
+            conn.writer.set_compression(Some(t), cfg.compression_level);
+            conn.reader.set_compression(Some(t));
+        }
     }
 
     let info = PlayerInfo {
@@ -340,6 +422,7 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         ip: conn.ip,
         version: v,
         host: clean_host(&hs.host),
+        host_suffix: host_suffix(&hs.host, v),
         properties,
     };
 
@@ -383,6 +466,11 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         name: &name,
         properties: &info.properties,
         session_id: Uuid::new_v4(),
+        options: if cfg.compression().is_some() {
+            OPTION_COMPRESSION
+        } else {
+            0
+        },
     }
     .write(v, &mut body);
     let id = id_of(
@@ -393,6 +481,12 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
     )
     .unwrap_or(2);
     conn.writer.send(id, &body).await?;
+    let compress_late = v >= version::V26_4 && cfg.compression().is_some();
+    if compress_late {
+        // Everything we send after login success is compressed.
+        conn.writer
+            .set_compression(cfg.compression(), cfg.compression_level);
+    }
 
     let state = if v >= version::V1_20_2 {
         read_login_packet(
@@ -402,6 +496,10 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
             Instant::now() + Duration::from_secs(10),
         )
         .await?;
+        if compress_late {
+            // The acknowledgement is the client's last uncompressed packet.
+            conn.reader.set_compression(cfg.compression());
+        }
         backend.acknowledge_login(v).await?;
         State::Configuration
     } else {

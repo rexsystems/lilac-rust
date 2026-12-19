@@ -18,6 +18,7 @@ pub struct Config {
     pub bind: String,
     pub online_mode: bool,
     pub prevent_proxy_connections: bool,
+    pub session_server: String,
     pub motd: Vec<String>,
     pub max_players: i32,
     pub favicon: String,
