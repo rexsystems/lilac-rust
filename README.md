@@ -50,6 +50,9 @@ It accepts clients from **1.8 up to 26.4.1** and needs no Java.
 
 Docker: `docker build -t lilac . && docker run -p 25577:25577 -v $PWD/data:/data lilac`.
 
+Pterodactyl: import `pterodactyl/egg-lilac.json`; see [pterodactyl/README.md](pterodactyl/README.md).
+`--bind 0.0.0.0:<port>` makes Lilac listen on a port given by a panel, whatever `lilac.yml` says.
+
 AntiVPN does nothing until you enable at least one service (or a GeoIP database) in `lilac.yml`.
 
 ## Files
@@ -57,9 +60,9 @@ AntiVPN does nothing until you enable at least one service (or a GeoIP database)
 | File | Purpose |
 |---|---|
 | `lilac.yml` | Everything: servers, forwarding, MOTD, antibot, AntiVPN, firewall hooks, messages |
-| `lilac/firewall.yml` | Blocked and allowed IPs |
-| `lilac/antivpn-lists.yml` | AntiVPN allow and deny lists |
-| `lilac/antivpn-cache.json` | AntiVPN lookup cache |
+| `data/firewall.yml` | Blocked and allowed IPs |
+| `data/antivpn-lists.yml` | AntiVPN allow and deny lists |
+| `data/antivpn-cache.json` | AntiVPN lookup cache |
 | `plugins/*.lua` | Plugins; the bundled ones are written here on first start |
 | `plugins/<name>.yml` | Each plugin's settings |
 | `plugins/data/<name>.json` | What each plugin saves (maintenance state, ignores, ...) |

@@ -21,20 +21,30 @@ use tokio::io::AsyncBufReadExt;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "Usage: lilac [--config lilac.yml] [--data lilac]
+const USAGE: &str = "Usage: lilac [--config lilac.yml] [--data data] [--bind 0.0.0.0:25577]
 
   --config <file>   configuration file (created on first start)
   --data <dir>      folder for the firewall, AntiVPN lists and cache
+  --bind <addr>     listen here instead of the bind in lilac.yml (hosting panels)
   --version         print the version";
 
 fn main() -> Result<()> {
     let mut config_path = PathBuf::from("lilac.yml");
-    let mut data_dir = PathBuf::from("lilac");
+    // "data" by default; older setups that already have a "lilac" folder keep it.
+    // (A folder called "lilac" can't sit next to a binary called "lilac".)
+    let mut data_dir = if std::path::Path::new("lilac").is_dir() {
+        PathBuf::from("lilac")
+    } else {
+        PathBuf::from("data")
+    };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--config" | "-c" => config_path = args.next().context("--config needs a file")?.into(),
             "--data" | "-d" => data_dir = args.next().context("--data needs a folder")?.into(),
+            "--bind" | "-b" => {
+                config::Config::set_bind_override(args.next().context("--bind needs an address")?)?
+            }
             "--version" | "-V" => {
                 println!(
                     "Lilac {} (Minecraft {})",

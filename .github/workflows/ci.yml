@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -18,6 +19,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - run: python3 tools/gen_egg.py --check
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
@@ -43,9 +45,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            name: lilac-linux-x86_64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             name: lilac-windows-x86_64.exe
@@ -67,3 +66,36 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}
+
+  # Linux is built on Debian 12 so the binary runs on Debian 12 and newer
+  # (including Pterodactyl's yolks:debian image), not only on the newest glibc.
+  release-linux:
+    if: github.event_name == 'push'
+    needs: [test, e2e]
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - run: cp target/release/lilac lilac-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lilac-linux-x86_64
+          path: lilac-linux-x86_64
+
+  # A tag like v0.1.0 publishes a GitHub release with every binary; the
+  # Pterodactyl egg downloads the Linux one from the newest release.
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release, release-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Lilac $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

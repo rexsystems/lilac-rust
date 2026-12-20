@@ -35,7 +35,6 @@ maxminddb = "0.24"
 regex = "1"
 parking_lot = "0.12"
 dashmap = "6"
-tokio-util = "0.7"
 mlua = { version = "0.10", features = ["lua54", "vendored", "send", "serialize"] }
 
 [dev-dependencies]

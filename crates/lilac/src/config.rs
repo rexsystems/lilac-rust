@@ -12,6 +12,9 @@ use std::path::Path;
 
 pub const TEMPLATE: &str = include_str!("lilac.default.yml");
 
+static BIND_OVERRIDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+const DEFAULT_BIND_LINE: &str = "bind: 0.0.0.0:25577";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Config {
@@ -253,13 +256,30 @@ impl Config {
     pub fn load_or_create(path: &Path) -> Result<Config> {
         if !path.exists() {
             let secret = random_secret();
-            std::fs::write(path, TEMPLATE.replace("%SECRET%", &secret))
+            let mut text = TEMPLATE.replace("%SECRET%", &secret);
+            if let Some(bind) = BIND_OVERRIDE.get() {
+                text = text.replacen(DEFAULT_BIND_LINE, &format!("bind: {bind}"), 1);
+            }
+            std::fs::write(path, text)
                 .with_context(|| format!("could not write {}", path.display()))?;
             tracing::info!("Created {} with a new forwarding secret", path.display());
         }
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("could not read {}", path.display()))?;
-        Config::parse(&text)
+        let mut cfg = Config::parse(&text)?;
+        if let Some(bind) = BIND_OVERRIDE.get() {
+            cfg.bind = bind.clone();
+        }
+        Ok(cfg)
+    }
+
+    /// Listen on this address whatever lilac.yml says (`--bind`, used by
+    /// hosting panels that hand out the port).
+    pub fn set_bind_override(bind: String) -> Result<()> {
+        bind.parse::<SocketAddr>()
+            .with_context(|| format!("--bind \"{bind}\" is not an address:port"))?;
+        let _ = BIND_OVERRIDE.set(bind);
+        Ok(())
     }
 
     fn validate(&self) -> Result<()> {
