@@ -10,7 +10,7 @@
    fine-grained token with **Contents: Read-only** on `rexsystems/lilac-rust` is enough. Put it in
    the egg's **GitHub token** variable (only admins see it).
 3. Create a server with the Lilac egg. One port (the default allocation) is all it needs; give
-   it 256 MB of memory or more. Installing from source needs about 1.5 GB during the build.
+   it 256 MB of memory or more. Building from source (when there is no release) fits in 1 GB.
 4. Start it. The first start creates `lilac.yml`, the `plugins` folder and `data`. Edit
    `lilac.yml` in the file manager (servers, priorities, admins, forwarding secret) and type
    `lilac reload` in the console.
