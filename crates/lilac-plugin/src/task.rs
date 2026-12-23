@@ -10,5 +10,5 @@ pub async fn sleep(time: Duration) {
 /// Run something in the background. It keeps running after the handler that
 /// started it returns, and stops when the plugin is unloaded.
 pub fn spawn(future: impl Future<Output = ()> + 'static) {
-    let _ = wit_bindgen::spawn_local(future);
+    drop(wit_bindgen::spawn_local(future));
 }

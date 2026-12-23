@@ -100,7 +100,7 @@ with or without `lilac` in front; `stop` shuts the proxy down. Players listed in
 cargo build --release
 ```
 
-The binary is `target/release/lilac`. Rust 1.82 or newer.
+The binary is `target/release/lilac`. Rust 1.98 or newer.
 
 ## Tests
 

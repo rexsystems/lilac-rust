@@ -35,6 +35,7 @@ pub struct Config {
     pub forced_hosts: HashMap<String, String>,
     pub permissions: Permissions,
     pub commands: Commands,
+    pub plugins: Plugins,
     pub antibot: AntiBot,
     pub antivpn: AntiVpn,
     pub firewall: FirewallCfg,
@@ -76,6 +77,16 @@ pub struct Permissions {
 pub struct Commands {
     pub server: bool,
     pub glist: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Plugins {
+    pub event_timeout_ms: u64,
+    #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+    pub memory_mb: usize,
+    #[serde(default)]
+    pub required: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

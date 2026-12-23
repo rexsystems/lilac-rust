@@ -54,5 +54,5 @@ pub use api::*;
 
 pub mod prelude {
     pub use crate::api::*;
-    pub use crate::{db, http, log, password, proxy, task};
+    pub use crate::{db, http, log, params, password, proxy, task};
 }

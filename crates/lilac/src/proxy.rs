@@ -2,12 +2,12 @@
 
 use crate::auth::KeyPair;
 use crate::config::Config;
-use crate::plugins::PluginHost;
+use crate::plugins::{PluginHost, Side};
 use crate::shield::antivpn::AntiVpn;
 use crate::shield::{Firewall, Reject, Shield};
 use dashmap::DashMap;
 use lilac_protocol::minimessage;
-use lilac_protocol::packets::Property;
+use lilac_protocol::packets::{BossBar, Property};
 use lilac_protocol::text::Component;
 use lilac_protocol::ProtocolVersion;
 use parking_lot::RwLock;
@@ -24,6 +24,28 @@ pub enum SessionCmd {
     Connect(String),
     Message(Component),
     Kick(Component),
+    ActionBar(Component),
+    Title {
+        title: Component,
+        subtitle: Component,
+        /// Fade in, stay and fade out, in ticks.
+        times: (i32, i32, i32),
+    },
+    /// Show, change or (`None`) hide a plugin's boss bar. Ids are private to the plugin.
+    BossBar {
+        plugin: String,
+        id: String,
+        bar: Option<BossBar>,
+    },
+    /// The plugin is gone; so are its boss bars.
+    ClearBossBars(String),
+    PluginMessage {
+        to: Side,
+        channel: String,
+        data: Vec<u8>,
+    },
+    /// The answer to a tab completion that took a while.
+    Suggestions(Vec<u8>),
 }
 
 /// Everything known about a player once they logged in.
@@ -38,6 +60,8 @@ pub struct PlayerInfo {
     /// 26.4+ connection properties ("?key=value"), passed on to the backend.
     pub host_suffix: String,
     pub properties: Vec<Property>,
+    /// The account was checked with Mojang.
+    pub premium: bool,
 }
 
 pub struct PlayerHandle {
@@ -189,6 +213,26 @@ impl Proxy {
             .map(|p| p.clone())
     }
 
+    /// By UUID (with or without dashes) or by name.
+    pub fn find(&self, player: &str) -> Option<Arc<PlayerHandle>> {
+        if player.len() >= 32 {
+            let id = Uuid::parse_str(player).ok()?;
+            return self.players.get(&id).map(|p| p.clone());
+        }
+        self.find_player(player)
+    }
+
+    /// Have a player's session do something. False if they are not online.
+    pub fn tell(&self, player: &str, cmd: SessionCmd) -> bool {
+        match self.find(player) {
+            Some(p) => {
+                p.send(cmd);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn players_on(&self, server: &str) -> Vec<String> {
         let mut v: Vec<String> = self
             .players
@@ -234,9 +278,12 @@ impl Proxy {
         false
     }
 
-    pub fn broadcast(&self, msg: &Component) {
+    /// Message everyone, or everyone with a permission.
+    pub fn broadcast(&self, msg: &Component, permission: Option<&str>) {
         for p in self.players.iter() {
-            p.send(SessionCmd::Message(msg.clone()));
+            if permission.is_none_or(|perm| self.has_permission(&p.info, perm)) {
+                p.send(SessionCmd::Message(msg.clone()));
+            }
         }
     }
 }

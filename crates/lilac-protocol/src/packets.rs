@@ -298,6 +298,129 @@ pub fn write_system_chat(
     }
 }
 
+// ---------------------------------------------------------------- titles, action bar, boss bar
+
+/// A packet body with the kind its id comes from.
+pub type Built = (crate::PacketKind, Vec<u8>);
+
+/// Text above the hotbar.
+pub fn action_bar(msg: &Component, v: ProtocolVersion) -> Built {
+    let mut out = Vec::new();
+    if v >= V1_19 {
+        msg.write_field(v, &mut out);
+        if v >= V1_19_1 {
+            out.put_bool(true);
+        } else {
+            out.put_varint(2);
+        }
+        return (crate::PacketKind::SystemChat, out);
+    }
+    if (V1_11..V1_17).contains(&v) {
+        out.put_varint(2);
+        msg.write_field(v, &mut out);
+        return (crate::PacketKind::Title, out);
+    }
+    if v < V1_11 {
+        // These clients show only section-sign colors above the hotbar.
+        let flat = Component::text(msg.to_legacy());
+        out.put_string(&flat.to_json_string(v));
+    } else {
+        out.put_string(&msg.to_json_string(v));
+    }
+    out.put_u8(2);
+    if v >= V1_16 {
+        out.put_uuid(&Uuid::nil());
+    }
+    (crate::PacketKind::Chat, out)
+}
+
+/// A title with its subtitle and its times in ticks (fade in, stay, fade out).
+pub fn title(
+    title: &Component,
+    subtitle: &Component,
+    times: (i32, i32, i32),
+    v: ProtocolVersion,
+) -> Vec<Built> {
+    use crate::PacketKind::{Subtitle, Title, TitleTimes};
+    let modern = v >= V1_17;
+    let text = |action: i32, c: &Component| {
+        let mut b = Vec::new();
+        if !modern {
+            b.put_varint(action);
+        }
+        c.write_field(v, &mut b);
+        b
+    };
+    let mut t = Vec::new();
+    if !modern {
+        // The action bar took number 2 in 1.11.
+        t.put_varint(if v >= V1_11 { 3 } else { 2 });
+    }
+    for n in [times.0, times.1, times.2] {
+        t.put_i32(n);
+    }
+    // The title goes last: it is what makes the client show all of it.
+    vec![
+        (if modern { TitleTimes } else { Title }, t),
+        (if modern { Subtitle } else { Title }, text(1, subtitle)),
+        (Title, text(0, title)),
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BossBar {
+    pub text: Component,
+    /// 0.0 to 1.0
+    pub progress: f32,
+    /// Pink, blue, red, green, yellow, purple, white.
+    pub color: u8,
+    /// Solid, then 6, 10, 12 or 20 notches.
+    pub style: u8,
+}
+
+impl BossBar {
+    /// Create the bar, or replace the one with this id (1.9+).
+    pub fn write_add(&self, id: &Uuid, v: ProtocolVersion) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.put_uuid(id);
+        out.put_varint(0);
+        self.text.write_field(v, &mut out);
+        out.put_i32(self.progress.to_bits() as i32);
+        out.put_varint(self.color as i32);
+        out.put_varint(self.style as i32);
+        out.put_u8(0);
+        out
+    }
+
+    /// The packets that turn `old` into this bar.
+    pub fn write_changes(&self, old: &BossBar, id: &Uuid, v: ProtocolVersion) -> Vec<Vec<u8>> {
+        let mut all = Vec::new();
+        let start = |action: i32| {
+            let mut b = Vec::new();
+            b.put_uuid(id);
+            b.put_varint(action);
+            b
+        };
+        if self.progress != old.progress {
+            let mut b = start(2);
+            b.put_i32(self.progress.to_bits() as i32);
+            all.push(b);
+        }
+        if self.text != old.text {
+            let mut b = start(3);
+            self.text.write_field(v, &mut b);
+            all.push(b);
+        }
+        if (self.color, self.style) != (old.color, old.style) {
+            let mut b = start(4);
+            b.put_varint(self.color as i32);
+            b.put_varint(self.style as i32);
+            all.push(b);
+        }
+        all
+    }
+}
+
 /// First string of a serverbound chat or command packet. All of them start with it.
 pub fn read_leading_string(r: &mut Reader) -> Result<String> {
     Ok(r.string(32767)?.to_string())
@@ -835,6 +958,73 @@ mod tests {
                 assert_eq!(back.uuid, ls.uuid);
             }
         }
+    }
+
+    #[test]
+    fn titles_and_action_bars_per_version() {
+        use crate::{id_of, Direction, PacketKind, State};
+        let c = crate::minimessage::parse("<red>hi");
+        for (v, _) in SUPPORTED {
+            let v = *v;
+            let (kind, body) = action_bar(&c, v);
+            assert!(
+                id_of(State::Play, Direction::Clientbound, v, kind).is_some(),
+                "{v}"
+            );
+            assert!(!body.is_empty());
+            let all = title(&c, &c, (1, 2, 3), v);
+            assert_eq!(all.len(), 3);
+            for (kind, _) in &all {
+                assert!(
+                    id_of(State::Play, Direction::Clientbound, v, *kind).is_some(),
+                    "{v}"
+                );
+            }
+            let mut r = Reader::new(&all[0].1);
+            if v < V1_17 {
+                let times = r.varint().unwrap();
+                assert_eq!(times, if v >= V1_11 { 3 } else { 2 }, "{v}");
+            }
+            assert_eq!(
+                (r.i32().unwrap(), r.i32().unwrap(), r.i32().unwrap()),
+                (1, 2, 3)
+            );
+            assert_eq!(r.remaining(), 0);
+            assert_eq!(
+                id_of(State::Play, Direction::Clientbound, v, PacketKind::BossBar).is_some(),
+                v >= V1_9
+            );
+        }
+        // 1.8 shows section-sign colors only.
+        let (kind, body) = action_bar(&c, V1_8);
+        assert_eq!(kind, PacketKind::Chat);
+        assert!(Reader::new(&body).string(200).unwrap().contains("§chi"));
+        assert_eq!(body.last(), Some(&2));
+    }
+
+    #[test]
+    fn boss_bar_sends_only_what_changed() {
+        let a = BossBar {
+            text: Component::text("a"),
+            progress: 1.0,
+            color: 4,
+            style: 1,
+        };
+        let id = Uuid::from_u128(5);
+        assert_eq!(
+            read_boss_bar(&mut Reader::new(&a.write_add(&id, V1_21))).unwrap(),
+            (id, 0)
+        );
+        let mut b = a.clone();
+        assert!(b.write_changes(&a, &id, V1_21).is_empty());
+        b.progress = 0.5;
+        b.color = 2;
+        let actions: Vec<i32> = b
+            .write_changes(&a, &id, V1_21)
+            .iter()
+            .map(|p| read_boss_bar(&mut Reader::new(p)).unwrap().1)
+            .collect();
+        assert_eq!(actions, [2, 4]);
     }
 
     #[test]

@@ -4,13 +4,16 @@
 use crate::backend::{self, Backend};
 use crate::commands;
 use crate::initial::Conn;
+use crate::plugins::{AfterKick, Side};
 use crate::proxy::{PlayerHandle, Proxy, SessionCmd};
+use lilac_protocol::buf::Writer;
 use lilac_protocol::codec::{CodecError, Packet};
-use lilac_protocol::packets::{self, JoinGame};
+use lilac_protocol::minimessage;
+use lilac_protocol::packets::{self, BossBar, Built, JoinGame};
 use lilac_protocol::text::{self, Component};
 use lilac_protocol::version::*;
 use lilac_protocol::{id_of, kind_of, Direction, PacketKind, ProtocolVersion, State};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -53,9 +56,18 @@ pub struct Session<'a> {
     settings: Option<Vec<u8>>,
     brand: Option<Vec<u8>>,
     joined_play: Option<Instant>,
-    queued_messages: Vec<Component>,
+    /// Chat, titles and so on that wait for the player to be in game.
+    queued: Vec<Built>,
     /// The client has had a join game packet, so it can show chat.
     in_game: bool,
+    /// On the way to a server; holds the one the player came from.
+    arriving: Option<Option<String>>,
+    /// Asked for while the player was still on the way to another server.
+    queued_connect: Option<String>,
+    /// Plugin messages for the server the player is on the way to.
+    to_server: Vec<(String, Vec<u8>)>,
+    /// Boss bars of plugins, by plugin and id. They stay through server switches.
+    plugin_bars: HashMap<(String, String), (Uuid, BossBar)>,
     bundling: bool,
     // Things to clean up on a server switch (clients before 1.20.2).
     boss_bars: HashSet<Uuid>,
@@ -92,8 +104,12 @@ impl<'a> Session<'a> {
             settings: None,
             brand: None,
             joined_play: (state == State::Play).then(Instant::now),
-            queued_messages: Vec::new(),
+            queued: Vec::new(),
             in_game: false,
+            arriving: Some(None),
+            queued_connect: None,
+            to_server: Vec::new(),
+            plugin_bars: HashMap::new(),
             bundling: false,
             boss_bars: HashSet::new(),
             teams: HashSet::new(),
@@ -180,6 +196,55 @@ impl<'a> Session<'a> {
                 self.kick(&reason).await;
                 Flow::End
             }
+            SessionCmd::ActionBar(text) => {
+                self.show(vec![packets::action_bar(&text, self.v)]).await;
+                Flow::Continue
+            }
+            SessionCmd::Title {
+                title,
+                subtitle,
+                times,
+            } => {
+                self.show(packets::title(&title, &subtitle, times, self.v))
+                    .await;
+                Flow::Continue
+            }
+            SessionCmd::BossBar { plugin, id, bar } => {
+                self.boss_bar((plugin, id), bar).await;
+                Flow::Continue
+            }
+            SessionCmd::ClearBossBars(plugin) => {
+                let keys: Vec<_> = self
+                    .plugin_bars
+                    .keys()
+                    .filter(|(p, _)| *p == plugin)
+                    .cloned()
+                    .collect();
+                for key in keys {
+                    self.boss_bar(key, None).await;
+                }
+                Flow::Continue
+            }
+            SessionCmd::PluginMessage { to, channel, data } => {
+                match to {
+                    Side::Client => {
+                        let mut body = Vec::new();
+                        packets::PluginMessage { channel, data }.write(&mut body);
+                        self.show(vec![(PacketKind::PluginMessage, body)]).await;
+                    }
+                    Side::Server => {
+                        self.to_server.push((channel, data));
+                        if self.in_game && matches!(self.pending, Pending::None) {
+                            return self.send_to_server().await;
+                        }
+                    }
+                }
+                Flow::Continue
+            }
+            SessionCmd::Suggestions(body) => {
+                self.send_suggestions(&body).await;
+                Flow::Continue
+            }
         }
     }
 
@@ -253,7 +318,7 @@ impl<'a> Session<'a> {
                 if let Flow::End = self.fast_chat().await {
                     return Flow::End;
                 }
-                if !self.proxy.plugins().on_chat("chat", &self.handle, &msg) {
+                if !self.may_chat(&msg).await {
                     return Flow::Continue;
                 }
                 self.forward(p)
@@ -269,7 +334,7 @@ impl<'a> Session<'a> {
                     return Flow::End;
                 }
                 if let Ok(msg) = packets::read_leading_string(&mut p.reader()) {
-                    if !self.proxy.plugins().on_chat("chat", &self.handle, &msg) {
+                    if !self.may_chat(&msg).await {
                         return Flow::Continue;
                     }
                 }
@@ -280,6 +345,9 @@ impl<'a> Session<'a> {
                 self.forward(p)
             }
             Some(PacketKind::PluginMessage) => {
+                if !self.may_pass(&p, Side::Client).await {
+                    return Flow::Continue;
+                }
                 self.remember_brand(&p);
                 self.forward(p)
             }
@@ -288,17 +356,22 @@ impl<'a> Session<'a> {
                     return self.forward(p);
                 };
                 match commands::complete(&self.proxy, &self.handle, &text) {
-                    Some((start, len, matches)) => {
-                        let mut body = Vec::new();
-                        packets::write_tab_complete(&mut body, v, tx, start, len, &matches);
-                        if let Some(id) = id_of(
-                            State::Play,
-                            Direction::Clientbound,
-                            v,
-                            PacketKind::TabCompleteResponse,
-                        ) {
-                            self.conn.writer.queue(id, &body);
-                            let _ = self.conn.writer.flush().await;
+                    Some(c) => {
+                        let (start, len, takes_time) = (c.start, c.len, c.takes_time());
+                        let answer = async move {
+                            let mut body = Vec::new();
+                            let matches = c.matches().await;
+                            packets::write_tab_complete(&mut body, v, tx, start, len, &matches);
+                            body
+                        };
+                        if takes_time {
+                            let handle = self.handle.clone();
+                            tokio::spawn(async move {
+                                handle.send(SessionCmd::Suggestions(answer.await));
+                            });
+                        } else {
+                            let body = answer.await;
+                            self.send_suggestions(&body).await;
                         }
                         Flow::Continue
                     }
@@ -307,6 +380,7 @@ impl<'a> Session<'a> {
             }
             Some(PacketKind::StartConfiguration) => {
                 // The client confirmed it is back in configuration.
+                self.in_game = false;
                 match std::mem::replace(&mut self.pending, Pending::None) {
                     Pending::ConfigAck(mut next) => {
                         if next.acknowledge_login(v).await.is_err() {
@@ -340,7 +414,6 @@ impl<'a> Session<'a> {
                 if self.joined_play.is_none() {
                     self.joined_play = Some(Instant::now());
                 }
-                self.deliver_queued().await;
                 f
             }
             Some(PacketKind::ClientSettings) => {
@@ -348,10 +421,61 @@ impl<'a> Session<'a> {
                 self.forward(p)
             }
             Some(PacketKind::PluginMessage) => {
+                if !self.may_pass(&p, Side::Client).await {
+                    return Flow::Continue;
+                }
                 self.remember_brand(&p);
                 self.forward(p)
             }
             _ => self.forward(p),
+        }
+    }
+
+    /// Ask the plugins about a chat message.
+    async fn may_chat(&mut self, msg: &str) -> bool {
+        match self.proxy.plugins().chat(&self.handle, msg).await {
+            Ok(()) => true,
+            Err(text) => {
+                self.say(&text).await;
+                false
+            }
+        }
+    }
+
+    /// Show a plugin's MiniMessage text, if there is any.
+    async fn say(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.message(minimessage::parse(text)).await;
+        }
+    }
+
+    /// Whether a plugin message goes on. Only channels a plugin handles are looked at.
+    async fn may_pass(&self, p: &Packet, source: Side) -> bool {
+        let plugins = self.proxy.plugins();
+        let mut r = p.reader();
+        let Ok(channel) = r.string(32767) else {
+            return true;
+        };
+        if !plugins.wants_channel(channel) {
+            return true;
+        }
+        plugins
+            .plugin_message(&self.handle, source, channel, r.rest())
+            .await
+    }
+
+    async fn send_suggestions(&mut self, body: &[u8]) {
+        if self.client_state != State::Play {
+            return;
+        }
+        if let Some(id) = id_of(
+            State::Play,
+            Direction::Clientbound,
+            self.v,
+            PacketKind::TabCompleteResponse,
+        ) {
+            self.conn.writer.queue(id, body);
+            let _ = self.conn.writer.flush().await;
         }
     }
 
@@ -417,15 +541,8 @@ impl<'a> Session<'a> {
     }
 
     async fn on_player_command(&mut self, cmd: &str, p: Packet) -> Flow {
-        if let Some(outcome) = commands::player_command(&self.proxy, &self.handle, cmd) {
-            for m in outcome.messages {
-                self.message(m).await;
-            }
-            if let Some(server) = outcome.connect {
-                self.connect_to(&server, true).await;
-            }
-            return Flow::Continue;
-        }
+        // These come first, so they also see commands the proxy and plugins
+        // handle: bots register with a plugin just like on a server.
         if let Err(why) =
             self.proxy
                 .shield
@@ -439,7 +556,22 @@ impl<'a> Session<'a> {
         if let Flow::End = self.fast_chat().await {
             return Flow::End;
         }
-        if !self.proxy.plugins().on_chat("command", &self.handle, cmd) {
+        let proxy = self.proxy.clone();
+        if let Err(text) = proxy.plugins().pre_command(&self.handle, cmd).await {
+            self.say(&text).await;
+            return Flow::Continue;
+        }
+        if let Some(outcome) = commands::player_command(&proxy, &self.handle, cmd).await {
+            for m in outcome.messages {
+                self.message(m).await;
+            }
+            if let Some(server) = outcome.connect {
+                self.connect_to(&server, true).await;
+            }
+            return Flow::Continue;
+        }
+        if let Err(text) = proxy.plugins().command(&self.handle, cmd).await {
+            self.say(&text).await;
             return Flow::Continue;
         }
         self.forward(p)
@@ -473,6 +605,9 @@ impl<'a> Session<'a> {
             State::Configuration => {
                 match kind_of(State::Configuration, Direction::Clientbound, v, p.id) {
                     Some(PacketKind::Kick) => self.backend_kicked(p).await,
+                    Some(PacketKind::PluginMessage) if !self.may_pass(&p, Side::Server).await => {
+                        Flow::Continue
+                    }
                     _ => self.send_to_client(&p),
                 }
             }
@@ -485,12 +620,11 @@ impl<'a> Session<'a> {
                         return self.on_join_game(p).await
                     }
                     Some(PacketKind::Login) => {
-                        let flow = self.send_to_client(&p);
-                        if !self.in_game {
-                            self.in_game = true;
-                            self.deliver_queued().await;
-                        }
-                        return flow;
+                        self.send_to_client(&p);
+                        return self.arrived().await;
+                    }
+                    Some(PacketKind::PluginMessage) if !self.may_pass(&p, Side::Server).await => {
+                        return Flow::Continue
                     }
                     Some(PacketKind::Commands) => {
                         let extra = commands::suggestions(&self.proxy, &self.handle);
@@ -586,15 +720,62 @@ impl<'a> Session<'a> {
     /// Before 1.20.2: the join game packet. On a server switch this is where the
     /// client is moved into the new server's world.
     async fn on_join_game(&mut self, p: Packet) -> Flow {
-        let flow = self.join_game(p).await;
-        if !self.in_game {
-            self.in_game = true;
-            self.deliver_queued().await;
-        }
-        flow
+        self.join_game(p);
+        self.arrived().await
     }
 
-    async fn join_game(&mut self, p: Packet) -> Flow {
+    /// The player is in a server's world: show what had to wait and tell the plugins.
+    async fn arrived(&mut self) -> Flow {
+        self.in_game = true;
+        self.show_all_bars();
+        self.deliver_queued().await;
+        let Some(from) = self.arriving.take() else {
+            // The server sent the player through configuration again.
+            return Flow::Continue;
+        };
+        let plugins = self.proxy.plugins();
+        let channels = plugins.channels();
+        if !channels.is_empty() {
+            let register = if self.v >= V1_13 {
+                "minecraft:register"
+            } else {
+                "REGISTER"
+            };
+            let list = channels.join("\0").into_bytes();
+            self.to_server.insert(0, (register.to_string(), list));
+        }
+        let to = self.handle.server().unwrap_or_default();
+        plugins.connected(&self.handle, from, &to);
+        if let Flow::End = self.send_to_server().await {
+            return Flow::End;
+        }
+        if let Some(server) = self.queued_connect.take() {
+            self.connect_to(&server, true).await;
+        }
+        Flow::Continue
+    }
+
+    /// Send the plugin messages that wait for the player's server.
+    async fn send_to_server(&mut self) -> Flow {
+        let all = std::mem::take(&mut self.to_server);
+        let id = id_of(
+            State::Play,
+            Direction::Serverbound,
+            self.v,
+            PacketKind::PluginMessage,
+        );
+        if let (Some(b), Some(id)) = (self.backend.as_mut(), id) {
+            for (channel, data) in all {
+                let mut body = Vec::new();
+                body.put_string(&channel);
+                body.put_slice(&data);
+                b.writer.queue(id, &body);
+            }
+        }
+        self.flush_backend().await
+    }
+
+    fn join_game(&mut self, p: Packet) -> Flow {
         if !matches!(self.pending, Pending::Join) {
             return self.send_to_client(&p);
         }
@@ -677,7 +858,7 @@ impl<'a> Session<'a> {
         self.client_state == State::Play && matches!(self.pending, Pending::None)
     }
 
-    /// Move the player to `server`. Returns true if the move started.
+    /// Move the player to `server`, if the plugins agree. Returns true if the move started.
     async fn connect_to(&mut self, server: &str, announce: bool) -> bool {
         let current = self.handle.server();
         if current.as_deref() == Some(server) && self.backend.is_some() {
@@ -688,8 +869,31 @@ impl<'a> Session<'a> {
             return false;
         }
         if !self.can_switch() {
+            if announce {
+                // Still on the way to another server: go on from there.
+                self.queued_connect = Some(server.to_string());
+            }
             return false;
         }
+        let proxy = self.proxy.clone();
+        let asked = proxy
+            .plugins()
+            .pre_connect(&self.handle.info, current.clone(), server)
+            .await;
+        let target = match asked {
+            Ok(t) => t,
+            Err(text) => {
+                tracing::debug!("A plugin keeps {} from {server}", self.handle.info.name);
+                if announce {
+                    self.say(&text).await;
+                }
+                return false;
+            }
+        };
+        if target != server && current.as_ref() == Some(&target) {
+            return false;
+        }
+        let server = target.as_str();
         if announce {
             let m = self.proxy.chat("connecting", &[("server", server)]);
             self.message(m).await;
@@ -714,9 +918,8 @@ impl<'a> Session<'a> {
         }
         *self.handle.server.write() = Some(server.to_string());
         tracing::info!("{} moved to {server}", self.handle.info.name);
-        self.proxy
-            .plugins()
-            .on_switch(&self.handle, current.as_deref(), server);
+        self.arriving = Some(current);
+        self.to_server.clear();
         let v = self.v;
         if self.bundling {
             if let Some(id) = id_of(
@@ -772,11 +975,29 @@ impl<'a> Session<'a> {
         let reason = text::field_plain(&mut p.reader(), self.v, false);
         let from = self.handle.server().unwrap_or_default();
         tracing::info!("{} was kicked from {from}: {reason}", self.handle.info.name);
-        self.proxy.plugins().on_kick(&self.handle, &from, &reason);
+        let after = self
+            .proxy
+            .plugins()
+            .kicked(&self.handle, &from, &reason)
+            .await;
         if let Some(mut b) = self.backend.take() {
             let _ = b.writer.shutdown().await;
         }
-        if self.client_state == State::Play && self.fallback().await {
+        let in_play = self.client_state == State::Play;
+        let moved = match after {
+            AfterKick::Disconnect(text) => {
+                let text = if text.is_empty() {
+                    self.proxy.text("kick-generic", &[])
+                } else {
+                    minimessage::parse(&text)
+                };
+                self.kick(&text).await;
+                return Flow::End;
+            }
+            AfterKick::Server(s) => in_play && self.connect_to(&s, false).await,
+            AfterKick::Default => false,
+        };
+        if moved || (in_play && self.fallback().await) {
             let m = self.proxy.chat("server-kicked", &[("reason", &reason)]);
             self.message(m).await;
             return Flow::Continue;
@@ -810,27 +1031,84 @@ impl<'a> Session<'a> {
     // ------------------------------------------------------------ talking to the player
 
     async fn message(&mut self, m: Component) {
-        self.queued_messages.push(m);
+        let mut body = Vec::new();
+        let kind = packets::write_system_chat(&mut body, &m, self.v);
+        self.show(vec![(kind, body)]).await;
+    }
+
+    /// Send packets to the player's screen, now or as soon as they are in game.
+    async fn show(&mut self, packets: Vec<Built>) {
+        self.queued.extend(packets);
         self.deliver_queued().await;
     }
 
-    /// Send chat messages that waited for the player to be in game.
+    fn can_show(&self) -> bool {
+        self.in_game
+            && self.client_state == State::Play
+            && matches!(self.pending, Pending::None | Pending::Join)
+    }
+
+    /// Send what waited for the player to be in game.
     async fn deliver_queued(&mut self) {
-        if self.queued_messages.is_empty()
-            || !self.in_game
-            || self.client_state != State::Play
-            || !matches!(self.pending, Pending::None | Pending::Join)
-        {
+        if self.queued.is_empty() || !self.can_show() {
             return;
         }
-        for m in std::mem::take(&mut self.queued_messages) {
-            let mut body = Vec::new();
-            let kind = packets::write_system_chat(&mut body, &m, self.v);
+        for (kind, body) in std::mem::take(&mut self.queued) {
             if let Some(id) = id_of(State::Play, Direction::Clientbound, self.v, kind) {
                 self.conn.writer.queue(id, &body);
             }
         }
         let _ = self.conn.writer.flush().await;
+    }
+
+    /// Show, change or (`None`) hide a plugin's boss bar.
+    async fn boss_bar(&mut self, key: (String, String), bar: Option<BossBar>) {
+        let v = self.v;
+        let shown = self.can_show();
+        let bodies = match bar {
+            Some(bar) => match self.plugin_bars.get_mut(&key) {
+                Some((id, old)) => {
+                    let changes = bar.write_changes(old, id, v);
+                    *old = bar;
+                    changes
+                }
+                None => {
+                    let id = Uuid::new_v4();
+                    let body = bar.write_add(&id, v);
+                    self.plugin_bars.insert(key, (id, bar));
+                    vec![body]
+                }
+            },
+            None => {
+                let Some((id, _)) = self.plugin_bars.remove(&key) else {
+                    return;
+                };
+                let mut body = Vec::new();
+                packets::write_boss_bar_remove(&mut body, &id);
+                // Also when it can't be shown now: old clients still have it.
+                let packets = vec![(PacketKind::BossBar, body)];
+                return self.show(packets).await;
+            }
+        };
+        // Otherwise all of them are sent once the player is in game.
+        if shown {
+            let packets = bodies.into_iter().map(|b| (PacketKind::BossBar, b));
+            self.show(packets.collect()).await;
+        }
+    }
+
+    /// The client forgets boss bars on a server switch (1.20.2+), so send them again.
+    fn show_all_bars(&mut self) {
+        if let Some(packet) = id_of(
+            State::Play,
+            Direction::Clientbound,
+            self.v,
+            PacketKind::BossBar,
+        ) {
+            for (id, bar) in self.plugin_bars.values() {
+                self.conn.writer.queue(packet, &bar.write_add(id, self.v));
+            }
+        }
     }
 
     async fn kick(&mut self, reason: &Component) {

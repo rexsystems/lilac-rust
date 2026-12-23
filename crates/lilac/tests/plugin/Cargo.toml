@@ -1,0 +1,19 @@
+[package]
+name = "test-plugin"
+description = "A .wasm plugin for Lilac's own tests: it answers, crashes and loops on request"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lilac-plugin = { path = "../../../lilac-plugin" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

@@ -92,7 +92,7 @@ async fn run(config_path: PathBuf, data_dir: PathBuf) -> Result<()> {
         );
     }
 
-    proxy.plugins().load_all();
+    proxy.plugins().load_all().await;
 
     let listener = TcpListener::bind(&bind)
         .await
@@ -150,6 +150,7 @@ async fn run(config_path: PathBuf, data_dir: PathBuf) -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    proxy.plugins().stop().await;
     Ok(())
 }
 
@@ -181,7 +182,7 @@ async fn console(proxy: Arc<Proxy>, stop: tokio::sync::mpsc::Sender<()>) {
                 }
             }
         }
-        for c in commands::admin(&proxy, &commands::Sender::Console, &words) {
+        for c in commands::admin(&proxy, &commands::Sender::Console, &words).await {
             println!("{}", c.plain());
         }
     }

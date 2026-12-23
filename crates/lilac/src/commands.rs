@@ -1,6 +1,7 @@
 //! Proxy commands for players (/server, /glist, /lilac) and the console.
 
 use crate::proxy::{escape, PlayerHandle, Proxy, SessionCmd};
+use futures_util::future::BoxFuture;
 use lilac_protocol::minimessage;
 use lilac_protocol::packets::{Literal, LiteralCommand};
 use lilac_protocol::text::Component;
@@ -39,7 +40,7 @@ impl Sender<'_> {
 
 /// A command a player typed (without the slash). `None` means it is not
 /// a proxy command and goes to the backend server.
-pub fn player_command(
+pub async fn player_command(
     proxy: &Arc<Proxy>,
     player: &Arc<PlayerHandle>,
     line: &str,
@@ -58,7 +59,7 @@ pub fn player_command(
         }
         "lilac" | "rxc" => {
             let sender = Sender::Player(player);
-            let lines = admin(proxy, &sender, &args);
+            let lines = admin(proxy, &sender, &args).await;
             Some(Outcome::say(lines))
         }
         _ => {
@@ -129,9 +130,10 @@ pub fn suggestions(proxy: &Proxy, player: &PlayerHandle) -> Vec<LiteralCommand> 
             args: false,
         });
     }
-    for name in proxy.plugins().command_names(&player.info, |perm| {
-        proxy.has_permission(&player.info, perm)
-    }) {
+    for name in proxy
+        .plugins()
+        .command_names(|perm| proxy.has_permission(&player.info, perm))
+    {
         out.push(LiteralCommand {
             name,
             children: vec![],
@@ -153,14 +155,46 @@ fn visible_servers(proxy: &Proxy, player: &PlayerHandle) -> Vec<String> {
         .collect()
 }
 
-/// Suggestions for what the player has typed so far (with the leading slash).
-/// Returns where the replaced word starts and its length (UTF-16 units) and
-/// the matches, or `None` if the command is not the proxy's.
-pub fn complete(
-    proxy: &Arc<Proxy>,
-    player: &PlayerHandle,
-    text: &str,
-) -> Option<(usize, usize, Vec<String>)> {
+/// Suggestions for the word a player is typing.
+pub struct Completion {
+    /// Where the replaced word starts and how long it is, in UTF-16 units.
+    pub start: usize,
+    pub len: usize,
+    partial: String,
+    candidates: Candidates,
+}
+
+enum Candidates {
+    Known(Vec<String>),
+    /// A plugin has to be asked, which may take a while.
+    Asked(BoxFuture<'static, Vec<String>>),
+}
+
+impl Completion {
+    pub fn takes_time(&self) -> bool {
+        matches!(self.candidates, Candidates::Asked(_))
+    }
+
+    /// The words that fit what was typed.
+    pub async fn matches(self) -> Vec<String> {
+        let all = match self.candidates {
+            Candidates::Known(v) => v,
+            Candidates::Asked(f) => f.await,
+        };
+        let lower = self.partial.to_ascii_lowercase();
+        let mut matches: Vec<String> = all
+            .into_iter()
+            .filter(|c| c.to_ascii_lowercase().starts_with(&lower))
+            .collect();
+        matches.sort_unstable_by_key(|m| m.to_ascii_lowercase());
+        matches.dedup();
+        matches
+    }
+}
+
+/// Suggestions for what the player has typed so far (with the leading slash),
+/// or `None` if the command is not the proxy's.
+pub fn complete(proxy: &Arc<Proxy>, player: &PlayerHandle, text: &str) -> Option<Completion> {
     let line = text.strip_prefix('/')?;
     let words: Vec<&str> = line.split(' ').collect();
     let label = words.first()?.to_ascii_lowercase();
@@ -171,6 +205,12 @@ pub fn complete(
     }
     let start16 = text[..text.len() - partial.len()].encode_utf16().count();
     let len16 = partial.encode_utf16().count();
+    let completion = |candidates| Completion {
+        start: start16,
+        len: len16,
+        partial: partial.to_string(),
+        candidates,
+    };
     let players = || {
         proxy
             .players
@@ -267,20 +307,13 @@ pub fn complete(
                 }
             }
         }
-        other => proxy.plugins().complete(
-            other,
-            player,
-            &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-        )?,
+        other => {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let asked = proxy.plugins().complete(other, player, &args)?;
+            return Some(completion(Candidates::Asked(asked)));
+        }
     };
-    let lower = partial.to_ascii_lowercase();
-    let mut matches: Vec<String> = candidates
-        .into_iter()
-        .filter(|c| c.to_ascii_lowercase().starts_with(&lower))
-        .collect();
-    matches.sort_unstable_by_key(|m| m.to_ascii_lowercase());
-    matches.dedup();
-    Some((start16, len16, matches))
+    Some(completion(Candidates::Known(candidates)))
 }
 
 fn server_command(proxy: &Arc<Proxy>, player: &PlayerHandle, args: &[&str]) -> Outcome {
@@ -356,7 +389,7 @@ const HELP: &[(&str, &str)] = &[
         "firewall add|remove <ip> [seconds]",
         "block or unblock an IP",
     ),
-    ("plugins [reload]", "list or reload the Lua plugins"),
+    ("plugins [reload]", "list or reload the plugins"),
     ("firewall allow|disallow <ip>", "let an IP skip every check"),
     ("firewall list", "show blocked IPs"),
     ("antivpn status|check <ip>|clear-cache", "AntiVPN tools"),
@@ -367,7 +400,7 @@ const HELP: &[(&str, &str)] = &[
 ];
 
 /// `/lilac ...` for players and the same commands in the console.
-pub fn admin(proxy: &Arc<Proxy>, sender: &Sender, args: &[&str]) -> Vec<Component> {
+pub async fn admin(proxy: &Arc<Proxy>, sender: &Sender<'_>, args: &[&str]) -> Vec<Component> {
     let sub = args
         .first()
         .map(|s| s.to_ascii_lowercase())
@@ -453,7 +486,7 @@ pub fn admin(proxy: &Arc<Proxy>, sender: &Sender, args: &[&str]) -> Vec<Componen
             if rest.is_empty() {
                 return vec![p("<gray>Usage: /lilac alert <message>")];
             }
-            proxy.broadcast(&say(proxy, &rest.join(" ")));
+            proxy.broadcast(&say(proxy, &rest.join(" ")), None);
             vec![p("<green>Sent.")]
         }
         "lockdown" => match rest.first().map(|s| s.to_ascii_lowercase()).as_deref() {
@@ -476,7 +509,7 @@ pub fn admin(proxy: &Arc<Proxy>, sender: &Sender, args: &[&str]) -> Vec<Componen
         "antivpn" | "vpn" => antivpn(proxy, rest),
         "plugins" | "pl" => match rest.first().map(|s| s.to_ascii_lowercase()).as_deref() {
             Some("reload") => {
-                proxy.plugins().reload();
+                proxy.plugins().reload().await;
                 let names = proxy.plugins().names();
                 vec![p(&format!(
                     "<green>Reloaded {} plugins: {}",

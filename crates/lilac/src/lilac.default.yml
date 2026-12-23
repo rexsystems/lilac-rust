@@ -62,6 +62,17 @@ commands:
   # Lilac's /glist with a MiniMessage player list.
   glist: true
 
+# Plugins live in the plugins folder: .lua and .wasm files (see PLUGINS.md).
+plugins:
+  # How long the proxy waits for a plugin's answer, for example to a login.
+  event-timeout-ms: 10000
+  # Memory one .wasm plugin may use.
+  memory-mb: 128
+  # Nobody can log in while one of these is not running. List the plugin that
+  # checks passwords here, so a broken one never leaves the door open.
+  required: []
+  # required: [lilacauth]
+
 # Built-in antibot. Every check can be switched off on its own.
 antibot:
   enabled: true
@@ -185,3 +196,4 @@ messages:
   no-permission: "<red>You don't have permission to do that."
   server-list: "<gray>You are on <white>{server}</white>. Servers: <white>{servers}</white>"
   login-timeout: "<red>You took too long to log in."
+  plugin-error: "<red>Something went wrong on our side. Try again in a moment."

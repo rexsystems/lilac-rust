@@ -1,4 +1,5 @@
 target/
+crates/lilac-plugin/Cargo.lock
 node_modules/
 # Local runs
 /lilac.yml

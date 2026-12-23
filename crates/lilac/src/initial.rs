@@ -2,7 +2,7 @@
 
 use crate::auth;
 use crate::backend::{self, Backend, ConnectError};
-use crate::plugins::PingInfo;
+use crate::plugins::{PingInfo, PreLogin};
 use crate::proxy::{PlayerHandle, PlayerInfo, Proxy};
 use crate::session::Session;
 use crate::shield::antivpn::Verdict;
@@ -93,7 +93,7 @@ async fn legacy_ping(proxy: &Arc<Proxy>, conn: &mut Conn) -> Result<()> {
         return Ok(());
     }
     let cfg = proxy.config();
-    let mut ping = PingInfo {
+    let ping = PingInfo {
         ip: conn.ip.to_string(),
         version: 127,
         motd: cfg.motd.join("\n"),
@@ -101,7 +101,7 @@ async fn legacy_ping(proxy: &Arc<Proxy>, conn: &mut Conn) -> Result<()> {
         online: proxy.players.len() as i64,
         max: cfg.max_players as i64,
     };
-    proxy.plugins().on_ping(&mut ping);
+    let ping = proxy.plugins().ping(ping).await;
     let motd = minimessage::parse(&ping.motd)
         .to_legacy()
         .replace('\n', " ");
@@ -235,7 +235,7 @@ async fn status(proxy: &Arc<Proxy>, conn: &mut Conn, hs: &Handshake) -> Result<(
     } else {
         "Lilac".to_string()
     };
-    let mut ping = PingInfo {
+    let ping = PingInfo {
         ip: conn.ip.to_string(),
         version: v,
         motd: cfg.motd.join("\n"),
@@ -243,7 +243,7 @@ async fn status(proxy: &Arc<Proxy>, conn: &mut Conn, hs: &Handshake) -> Result<(
         online: proxy.players.len() as i64,
         max: cfg.max_players as i64,
     };
-    proxy.plugins().on_ping(&mut ping);
+    let ping = proxy.plugins().ping(ping).await;
     let motd = minimessage::parse(&ping.motd);
     let mut resp = json!({
         "version": { "name": ping.version_name, "protocol": ping.version },
@@ -270,6 +270,17 @@ async fn kick_login(conn: &mut Conn, v: i32, reason: &Component) -> Result<()> {
     write_login_kick(&mut body, reason, v);
     conn.writer.send(0, &body).await?;
     Ok(())
+}
+
+/// Turn away a player a plugin said no to.
+async fn turn_away(proxy: &Proxy, conn: &mut Conn, v: i32, name: &str, text: &str) -> Result<()> {
+    tracing::info!("{name} ({}) was turned away by a plugin", conn.ip);
+    let reason = if text.is_empty() {
+        proxy.text("kick-generic", &[])
+    } else {
+        minimessage::parse(text)
+    };
+    kick_login(conn, v, &reason).await
 }
 
 async fn read_login_packet(
@@ -302,7 +313,8 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         };
         return kick_login(conn, v, &msg).await;
     }
-    let deadline = Instant::now() + Duration::from_secs(cfg.antibot.login_timeout_seconds.max(3));
+    let mut deadline =
+        Instant::now() + Duration::from_secs(cfg.antibot.login_timeout_seconds.max(3));
 
     let p = read_login_packet(conn, PacketKind::LoginRequest, v, deadline).await;
     let p = match p {
@@ -357,8 +369,28 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         }
     }
 
+    // A plugin may decide per player whether the account is checked. The time it
+    // takes is not the client's fault.
+    let asked = Instant::now();
+    let decision = proxy
+        .plugins()
+        .pre_login(PreLogin {
+            name: name.clone(),
+            ip: conn.ip.to_string(),
+            protocol: v,
+            host: clean_host(&hs.host),
+            claimed_uuid: start.uuid,
+            online_mode: cfg.online_mode,
+        })
+        .await;
+    deadline += asked.elapsed();
+    let online = match decision {
+        Ok(online) => online,
+        Err(text) => return turn_away(proxy, conn, v, &name, &text).await,
+    };
+
     // Authenticate.
-    let (uuid, name, properties) = if cfg.online_mode {
+    let (uuid, name, properties) = if online {
         let hash = if v >= version::V26_4 {
             key_exchange(conn, v, &name, deadline).await?
         } else {
@@ -415,12 +447,23 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
     if proxy.players.contains_key(&uuid) || proxy.find_player(&name).is_some() {
         return kick_login(conn, v, &proxy.text("already-online", &[])).await;
     }
-    if let Some(reason) = proxy
-        .plugins()
-        .on_login(&name, &uuid.to_string(), conn.ip, v)
-    {
-        tracing::info!("{name} ({}) was turned away by a plugin", conn.ip);
-        return kick_login(conn, v, &minimessage::parse(&reason)).await;
+    let mut info = PlayerInfo {
+        name: name.clone(),
+        uuid,
+        ip: conn.ip,
+        version: v,
+        host: clean_host(&hs.host),
+        host_suffix: host_suffix(&hs.host, v),
+        properties,
+        premium: online,
+    };
+    if let Err(text) = proxy.plugins().login(&mut info).await {
+        return turn_away(proxy, conn, v, &name, &text).await;
+    }
+    // A plugin may have picked another UUID.
+    let uuid = info.uuid;
+    if proxy.players.contains_key(&uuid) {
+        return kick_login(conn, v, &proxy.text("already-online", &[])).await;
     }
 
     // Compression from here on.
@@ -442,16 +485,6 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         }
     }
 
-    let info = PlayerInfo {
-        name: name.clone(),
-        uuid,
-        ip: conn.ip,
-        version: v,
-        host: clean_host(&hs.host),
-        host_suffix: host_suffix(&hs.host, v),
-        properties,
-    };
-
     // Pick the first server that lets the player in.
     let mut candidates: Vec<String> = Vec::new();
     if let Some(forced) = cfg.forced_hosts.get(&info.host) {
@@ -462,10 +495,36 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
             candidates.push(p.clone());
         }
     }
+    match proxy
+        .plugins()
+        .choose_server(&info, candidates.first().cloned())
+        .await
+    {
+        Ok(Some(first)) => {
+            candidates.retain(|c| *c != first);
+            candidates.insert(0, first);
+        }
+        Ok(None) => {}
+        Err(text) => return turn_away(proxy, conn, v, &name, &text).await,
+    }
     let mut backend: Option<Backend> = None;
     let mut last_error = String::from("no servers are configured");
+    let mut denied = String::new();
+    let mut tried: Vec<String> = Vec::new();
     for server in &candidates {
-        match backend::connect(proxy, &info, server).await {
+        let server = match proxy.plugins().pre_connect(&info, None, server).await {
+            Ok(server) => server,
+            Err(text) => {
+                last_error = format!("a plugin does not allow {server}");
+                denied = text;
+                continue;
+            }
+        };
+        if tried.contains(&server) {
+            continue;
+        }
+        tried.push(server.clone());
+        match backend::connect(proxy, &info, &server).await {
             Ok(b) => {
                 backend = Some(b);
                 break;
@@ -482,6 +541,9 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
     }
     let Some(mut backend) = backend else {
         tracing::info!("{name} could not join any server: {last_error}");
+        if !denied.is_empty() {
+            return kick_login(conn, v, &minimessage::parse(&denied)).await;
+        }
         return kick_login(conn, v, &proxy.text("no-server", &[])).await;
     };
 
@@ -539,11 +601,11 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         server: parking_lot::RwLock::new(Some(backend.server.clone())),
         tx,
     });
-    if proxy.players.insert(uuid, handle.clone()).is_some() {
+    match proxy.players.entry(uuid) {
         // Another login of the same account won the race.
-        proxy.players.remove(&uuid);
-        return Ok(());
-    }
+        dashmap::Entry::Occupied(_) => return Ok(()),
+        dashmap::Entry::Vacant(slot) => slot.insert(handle.clone()),
+    };
     tracing::info!(
         "{name} ({}, {}) joined {} with {}",
         conn.ip,
@@ -553,11 +615,11 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
     );
     conn.reader.set_max_frame(MAX_FRAME);
 
-    proxy.plugins().on_join(&handle);
+    proxy.plugins().joined(&handle);
     let session = Session::new(proxy.clone(), handle.clone(), rx, conn, backend, state);
     session.run().await;
     proxy.players.remove(&uuid);
-    proxy.plugins().on_leave(&handle);
+    proxy.plugins().left(&handle);
     tracing::info!("{name} left");
     drop(guard);
     Ok(())

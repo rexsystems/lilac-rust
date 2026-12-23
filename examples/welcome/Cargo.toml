@@ -1,0 +1,20 @@
+[package]
+name = "welcome"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Plugins are built for wasm32-wasip2, apart from the proxy.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Outside this repository: lilac-plugin = { git = "https://github.com/rexsystems/lilac-rust" }
+lilac-plugin = { path = "../../crates/lilac-plugin" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

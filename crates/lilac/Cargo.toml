@@ -4,11 +4,17 @@ description = "Lilac: a Minecraft proxy in Rust with built-in antibot, AntiVPN a
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 
 [[bin]]
 name = "lilac"
 path = "src/main.rs"
+
+[features]
+default = ["wasm"]
+# Plugins compiled to WebAssembly. Without it Lilac is smaller and builds faster.
+wasm = ["dep:wasmtime", "dep:wasmtime-wasi"]
 
 [dependencies]
 lilac-protocol.workspace = true
@@ -35,7 +41,17 @@ maxminddb = "0.24"
 regex = "1"
 parking_lot = "0.12"
 dashmap = "6"
-mlua = { version = "0.10", features = ["lua54", "vendored", "send", "serialize"] }
+mlua = { version = "0.10", features = ["lua54", "vendored", "send", "serialize", "async"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+bcrypt = "0.19"
+argon2 = "0.6"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite-bundled", "mysql", "postgres", "chrono", "uuid", "rust_decimal"] }
+# The version sqlx uses; only for the callback that keeps SQLite in a plugin's folder.
+libsqlite3-sys = { version = ">=0.30.1, <0.41.0", default-features = false }
+chrono = { version = "0.4", default-features = false }
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
+wasmtime = { version = "52", optional = true, default-features = false, features = ["runtime", "cranelift", "component-model", "component-model-async", "async", "std", "parallel-compilation"] }
+wasmtime-wasi = { version = "52", optional = true, default-features = false, features = ["p2"] }
 
 [dev-dependencies]
 hmac = "0.12"
