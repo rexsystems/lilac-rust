@@ -40,6 +40,13 @@ also set `accessTokenDisabled: true` there.
 With only one server, put it in both lists. Players then wait on it until they log in, so there you do want the
 `.jar` on Paper.
 
+On every Paper server set `enforce-secure-profile=false` in `server.properties`. Otherwise it turns away
+players without a paid account, who have no signed chat key.
+
+**A world people already play on in offline mode:** set `uniqueIdsType: OFFLINE` before the first start. With `REAL`,
+players with a paid account get Mojang's UUID, and Paper takes them for somebody new, without their things.
+Remove any other plugin with `/register` and `/login` from Paper; LilacAuth handles those commands on the proxy.
+
 ## Coming from Velocity or BungeeCord
 
 Copy `database.db`, `configuration.yml`, `messages.yml` and `passwords.txt` from the old `plugins/lilacauth/` to the new
