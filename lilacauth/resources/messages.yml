@@ -1,0 +1,231 @@
+# LilacAuth messages. The keys are the ones LilacAuth has on Velocity, so a messages.yml from there works here.
+# A message that starts with < is MiniMessage (https://docs.advntr.dev/minimessage/format.html), any other uses & codes.
+# %nickname% and %captcha_code% work in every message a player gets. An empty message is not sent.
+
+preLoginErrorInvalidNickname: '&8[&c&l»&8] &7Please use a different nickname!'
+preLoginErrorInvalidNicknameCases: '&8[&c&l»&8] &7Please change your nickname to &a%nickname%&7!'
+preLoginErrorAlreadyOnline: '&8[&c&l»&8] &7You are already online!'
+preLoginErrorServersDown: '&8[&c&l»&8] &7Mojang servers are not responding!'
+preLoginErrorRegisterAtWebsite: '&8[&c&l»&8] &7Please register your account on &amc.example.com&7!'
+preLoginErrorUniqueIdCollision: '&8[&c&l»&8] &7Could not create a user for you due to UUID collision!'
+preLoginErrorBedrockUser: '&8[&c&l»&8] &7This nickname is reserved by a Bedrock player and can be only accessible though Floodgate!'
+preLoginErrorUserCannotBeLoaded: '&8[&c&l»&8] &7Could not load your user profile!'
+preLoginErrorUserNotLoaded: '&8[&c&l»&8] &7Your user profile was not loaded on the pre-login stage!'
+
+lastServerRedirection: '&8[&a&l»&8] &7You have been redirected to the server you were last time!'
+lastServerRedirectionError: '&8[&c&l»&8] &7An error occurred during connecting you to the last server you were last time!'
+
+joinSessionPremiumTitle: '&a&lHi %nickname%'
+joinSessionPremiumSubTitle: '&aA premium session!'
+joinSessionPremiumFadeIn: 30
+joinSessionPremiumStay: 100
+joinSessionPremiumFadeOut: 30
+joinSessionPremiumChat: ''
+joinSessionCrackedTitle: '&a&lHi %nickname%'
+joinSessionCrackedSubTitle: '&aA cracked session!'
+joinSessionCrackedFadeIn: 30
+joinSessionCrackedStay: 100
+joinSessionCrackedFadeOut: 30
+joinSessionCrackedChat: ''
+joinRequireLoginTitle: '&e&lYou need to use'
+joinRequireLoginSubTitle: '&6/login <password>'
+joinRequireLoginFadeIn: 30
+joinRequireLoginStay: 1200
+joinRequireLoginFadeOut: 30
+joinRequireLoginChat: ''
+joinRequireSecurityLoginTitle: '&e&lYou need to use'
+joinRequireSecurityLoginSubTitle: '&6/login <password> <code>'
+joinRequireSecurityLoginFadeIn: 30
+joinRequireSecurityLoginStay: 1200
+joinRequireSecurityLoginFadeOut: 30
+joinRequireSecurityLoginChat: ''
+joinRequireRegisterTitle: '&e&lYou need to use'
+joinRequireRegisterSubTitle: '&6/register <password> <captcha>'
+joinRequireRegisterFadeIn: 30
+joinRequireRegisterStay: 1200
+joinRequireRegisterFadeOut: 30
+# The code is here because not every server has LilacAuth's captcha map. With the map (captchaMapSlot in
+# LilacAuth's configuration.yml on the limbo server), empty this message: bots can read chat, but not a map.
+joinRequireRegisterChat: '&8[&e&l»&8] &7Register with &e/register <password> %captcha_code%'
+
+loginErrorUserBedrock: '&8[&c&l»&8] &7You are a bedrock player!'
+loginErrorUserPremium: '&8[&c&l»&8] &7You are a premium player!'
+loginErrorUserNotRegistered: '&8[&c&l»&8] &7You are not registered!'
+loginErrorUserAlreadyLogged: '&8[&c&l»&8] &7You are already logged!'
+loginErrorUsage: '&8[&c&l»&8] &7Usage: /login <password>'
+loginErrorSecurityUsage: '&8[&c&l»&8] &7Usage: /login <password> <code>'
+loginErrorAddressBanned: '&8[&c&l»&8] &7Your address has been banned for 10 minutes due to exceed incorrect login tries!'
+loginErrorWrongPassword: '&8[&c&l»&8] &7A wrong password!'
+loginErrorWrongCode: '&8[&c&l»&8] &7A wrong code!'
+loginErrorTimeElapsed: '&8[&c&l»&8] &7An authorisation time elapsed!'
+loginBossBarTimerTitle: '&6[&e&l»&6] &eRemain time to authorization is &6%time%&es &6[&e&l«&6]'
+loginBossBarTimerColor: YELLOW # PINK, BLUE, RED, GREEN, YELLOW, PURPLE, WHITE
+loginBossBarTimerDivision: NOTCHED_6 # PROGRESS, NOTCHED_6, NOTCHED_10, NOTCHED_12, NOTCHED_20
+loginActionBarTimer: ''
+loginSuccessLoggedTitle: '&a&lHi %nickname%'
+loginSuccessLoggedSubTitle: '&aLogged'
+loginSuccessLoggedFadeIn: 30
+loginSuccessLoggedStay: 100
+loginSuccessLoggedFadeOut: 30
+loginSuccessLoggedChat: |-
+  &f
+  &8[&a&l»&8] &7If you do not want to login next time, please execute:
+  &f
+  &f  &a&l» &7/premium <password> - if you have a &apremium&7 launcher.
+  &f  &a&l» &7/startsession - if you have a &ccracked&7 launcher.
+  &f
+
+registerErrorUserBedrock: '&8[&c&l»&8] &7You are a bedrock player!'
+registerErrorUserPremium: '&8[&c&l»&8] &7You are a premium player!'
+registerErrorUserAlreadyRegistered: '&8[&c&l»&8] &7You are already registered!'
+registerErrorUsage: '&8[&c&l»&8] &7Usage: /register <password> <captcha>'
+registerErrorDifferentPasswords: '&8[&c&l»&8] &7The passwords are different!'
+registerErrorUnsafePassword: '&8[&c&l»&8] &7A password need to have at least 6 chars of length!'
+registerErrorPasswordContainsNickname: '&8[&c&l»&8] &7A password cannot contain your nickname!'
+registerErrorPasswordTooWeak: '&8[&c&l»&8] &7A password is too weak!'
+registerErrorWrongCaptchaCode: '&8[&c&l»&8] &7A wrong captcha code!'
+registerErrorUserHasTooManyAccounts: '&8[&c&l»&8] &7You have too many accounts!'
+registerErrorTimeElapsed: '&8[&c&l»&8] &7An authorisation time elapsed!'
+registerBossBarTimerTitle: '&6[&e&l»&6] &eRemain time to authorization is &6%time%&es &6[&e&l«&6]'
+registerBossBarTimerColor: YELLOW # PINK, BLUE, RED, GREEN, YELLOW, PURPLE, WHITE
+registerBossBarTimerDivision: NOTCHED_6 # PROGRESS, NOTCHED_6, NOTCHED_10, NOTCHED_12, NOTCHED_20
+registerActionBarTimer: ''
+registerSuccessRegisteredTitle: '&a&lHi %nickname%'
+registerSuccessRegisteredSubTitle: '&aRegistered'
+registerSuccessRegisteredFadeIn: 30
+registerSuccessRegisteredStay: 100
+registerSuccessRegisteredFadeOut: 30
+registerSuccessRegisteredChat: |
+  &f
+  &8[&a&l»&8] &7Hi on Minecraft Server Network! Here you have useful commands:
+  &f
+  &f  &a&l» &7/unregister <password>
+  &f  &a&l» &7/changepassword <current-password> <new-password>
+  &f  &a&l» &7/createpassword <password>
+  &f  &a&l» &7/premium <password>
+  &f  &a&l» &7/cracked <password>
+  &f  &a&l» &7/startsession
+  &f  &a&l» &7/destroysession
+  &f
+
+unregisterErrorUserBedrock: '&8[&c&l»&8] &7You are a bedrock player!'
+unregisterErrorUserPremium: '&8[&c&l»&8] &7You are a premium player!'
+unregisterErrorUserNotRegistered: '&8[&c&l»&8] &7You are not registered!'
+unregisterErrorUserNotLogged: '&8[&c&l»&8] &7You are not logged!'
+unregisterErrorUsage: '&8[&c&l»&8] &7Usage: /unregister <password>'
+unregisterErrorWrongPassword: '&8[&c&l»&8] &7A wrong password!'
+unregisterErrorSecondFactorActivated: '&8[&c&l»&8] &7You need to disable a second factor authorization!'
+unregisterConfirmation: '&8[&e&l»&8] &7This operation will unregister your account on the server! If you are sure that you want to proceed, please execute /confirm command!'
+unregisterSuccessUnregistered: '&8[&a&l»&8] &7You have been unregistered!'
+
+changePasswordErrorUserNotRegistered: '&8[&c&l»&8] &7You are not registered!'
+changePasswordErrorUserNotLogged: '&8[&c&l»&8] &7You are not logged!'
+changePasswordErrorUserHasNotPassword: '&8[&c&l»&8] &7You do not have a password!'
+changePasswordErrorUsage: '&8[&c&l»&8] &7Usage: /changepassword <current-password> <new-password>'
+changePasswordErrorDifferentNewPasswords: '&8[&c&l»&8] &7The new passwords are different!'
+changePasswordErrorUnsafeNewPassword: '&8[&c&l»&8] &7A new password need to have at least 6 chars of length!'
+changePasswordErrorNewPasswordContainsNickname: '&8[&c&l»&8] &7A new password cannot contain your nickname!'
+changePasswordErrorPasswordTooWeak: '&8[&c&l»&8] &7A password is too weak!'
+changePasswordErrorWrongCurrentPassword: '&8[&c&l»&8] &7A wrong current password!'
+changePasswordSuccessPasswordChanged: '&8[&a&l»&8] &7Your password has been changed!'
+
+createPasswordErrorUserNotRegistered: '&8[&c&l»&8] &7You are not registered!'
+createPasswordErrorUserNotLogged: '&8[&c&l»&8] &7You are not logged!'
+createPasswordErrorUserAlreadyHasPassword: '&8[&c&l»&8] &7You already have a password!'
+createPasswordErrorUsage: '&8[&c&l»&8] &7Usage: /createpassword <password>'
+createPasswordErrorDifferentPasswords: '&8[&c&l»&8] &7The passwords are different!'
+createPasswordErrorUnsafePassword: '&8[&c&l»&8] &7A password need to have at least 6 chars of length!'
+createPasswordErrorPasswordContainsNickname: '&8[&c&l»&8] &7A password cannot contain your nickname!'
+createPasswordErrorPasswordTooWeak: '&8[&c&l»&8] &7A password is too weak!'
+createPasswordSuccessPasswordCreated: '&8[&a&l»&8] &7Your password has been created!'
+
+premiumErrorFeatureDisabled: '&8[&c&l»&8] &7This server does not support change an account type!'
+premiumErrorUserBedrock: '&8[&c&l»&8] &7You are a bedrock player!'
+premiumErrorUserAlreadyPremium: '&8[&c&l»&8] &7You are already a premium player!'
+premiumErrorUserNotRegistered: '&8[&c&l»&8] &7You are not registered!'
+premiumErrorUserNotLogged: '&8[&c&l»&8] &7You are not logged!'
+premiumErrorUsage: '&8[&c&l»&8] &7Usage: /premium <password>'
+premiumErrorWrongPassword: '&8[&c&l»&8] &7A wrong password!'
+premiumErrorSecondFactorActivated: '&8[&c&l»&8] &7You need to disable a second factor authorization!'
+premiumErrorServersDown: '&8[&c&l»&8] &7Mojang servers are not responding!'
+premiumErrorUserNotPremium: '&8[&c&l»&8] &7You do not have a premium account!'
+premiumErrorUserAlreadyExists: '&8[&c&l»&8] &7The premium player with such an premium id already exits! Please contact with the staff to solve the issue!'
+premiumConfirmation: '&8[&e&l»&8] &7This operation will make your account premium on the server! If you do not have an official Minecraft launcher, you will not able to join the server! If you are sure that you want to proceed, please execute /confirm command!'
+premiumSuccessPremiumTurnedOn: '&8[&a&l»&8] &7You are a premium player now!'
+
+crackedErrorFeatureDisabled: '&8[&c&l»&8] &7This server does not support change an account type!'
+crackedErrorUserBedrock: '&8[&c&l»&8] &7You are a bedrock player!'
+crackedErrorUserNotPremium: '&8[&c&l»&8] &7You are not a premium player!'
+crackedErrorUserHasNotPassword: '&8[&c&l»&8] &7You do not have a password!'
+crackedErrorUsage: '&8[&c&l»&8] &7Usage: /cracked <password>'
+crackedErrorWrongPassword: '&8[&c&l»&8] &7A wrong password!'
+crackedConfirmation: '&8[&e&l»&8] &7This operation will make your account cracked on the server! If you are sure that you want to proceed, please execute /confirm command!'
+crackedSuccessCrackedTurnedOn: '&8[&a&l»&8] &7You are a cracked player now!'
+
+startSessionErrorUserBedrock: '&8[&c&l»&8] &7You are a bedrock player!'
+startSessionErrorUserPremium: '&8[&c&l»&8] &7You are a premium player!'
+startSessionErrorUserNotRegistered: '&8[&c&l»&8] &7You are not registered!'
+startSessionErrorUserNotLogged: '&8[&c&l»&8] &7You are not logged!'
+startSessionErrorUserHasAlreadySession: '&8[&c&l»&8] &7You already have a session!'
+startSessionErrorUsage: '&8[&c&l»&8] &7Usage: /startsession'
+startSessionSuccessSessionStarted: '&8[&a&l»&8] &7Your session has been started!'
+
+destroySessionErrorUserBedrock: '&8[&c&l»&8] &7You are a bedrock player!'
+destroySessionErrorUserPremium: '&8[&c&l»&8] &7You are a premium player!'
+destroySessionErrorUserNotRegistered: '&8[&c&l»&8] &7You are not registered!'
+destroySessionErrorUserNotLogged: '&8[&c&l»&8] &7You are not logged!'
+destroySessionErrorUserHasNotSession: '&8[&c&l»&8] &7You do not have a session!'
+destroySessionErrorUsage: '&8[&c&l»&8] &7Usage: /destroysession'
+destroySessionSuccessSessionDestroyed: '&8[&a&l»&8] &7Your session has been destroyed!'
+
+confirmNotWaiting: '&8[&c&l»&8] &7You do not have any operations to confirm!'
+forceForbiddenProtectedAccount: '&8[&c&l»&8] &7You cannot execute a staff command for this player!'
+
+forceLoginErrorUsage: '&8[&c&l»&8] &7Usage: /forcelogin <nickname|uuid>'
+forceLoginErrorUserNotExist: '&8[&c&l»&8] &7Such a user is not exist!'
+forceLoginErrorUserBedrock: '&8[&c&l»&8] &7The user is a bedrock player!'
+forceLoginErrorUserPremium: '&8[&c&l»&8] &7The user is a premium player!'
+forceLoginErrorUserNotOnline: '&8[&c&l»&8] &7The user is not online!'
+forceLoginErrorUserNotRegistered: '&8[&c&l»&8] &7The user is not registered!'
+forceLoginErrorUserAlreadyLogged: '&8[&c&l»&8] &7The user is already logged!'
+forceLoginSuccessLogged: '&8[&a&l»&8] &7The user has been logged!'
+
+forceRegisterErrorUsage: '&8[&c&l»&8] &7Usage: /forceregister <nickname|uuid> <password>'
+forceRegisterErrorUserNotExist: '&8[&c&l»&8] &7Such a user is not exist!'
+forceRegisterErrorUserBedrock: '&8[&c&l»&8] &7The user is a bedrock player!'
+forceRegisterErrorUserPremium: '&8[&c&l»&8] &7The user is a premium player!'
+forceRegisterErrorUserAlreadyRegistered: '&8[&c&l»&8] &7The user is already registered!'
+forceRegisterSuccessRegistered: '&8[&a&l»&8] &7The user has been registered!'
+
+forceUnregisterErrorUsage: '&8[&c&l»&8] &7Usage: /forceunregister <nickname|uuid>'
+forceUnregisterErrorUserNotExist: '&8[&c&l»&8] &7Such a user is not exist!'
+forceUnregisterErrorUserBedrock: '&8[&c&l»&8] &7The user is a bedrock player!'
+forceUnregisterErrorUserPremium:  '&8[&c&l»&8] &7The user is a premium player!'
+forceUnregisterErrorUserNotRegistered: '&8[&c&l»&8] &7The user is not registered!'
+forceUnregisterSuccessUnregistered: '&8[&a&l»&8] &7The user has been unregistered!'
+
+forceChangePasswordErrorUsage: '&8[&c&l»&8] &7Usage: /forcechangepassword <nickname|uuid> <password>'
+forceChangePasswordErrorUserNotExist: '&8[&c&l»&8] &7Such a user is not exist!'
+forceChangePasswordErrorUserNotRegistered: '&8[&c&l»&8] &7The user is not registered!'
+forceChangePasswordErrorUserHasNotPassword: '&8[&c&l»&8] &7The user does not have a password!'
+forceChangePasswordSuccessPasswordChanged: '&8[&a&l»&8] &7The user''s password has been changed!'
+
+forcePremiumErrorFeatureDisabled: '&8[&c&l»&8] &7This server does not support changing an account type!'
+forcePremiumErrorUsage: '&8[&c&l»&8] &7Usage: /forcepremium <nickname|uuid>'
+forcePremiumErrorUserNotExist: '&8[&c&l»&8] &7Such a user is not exist!'
+forcePremiumErrorUserBedrock: '&8[&c&l»&8] &7The user is a bedrock player!'
+forcePremiumErrorUserAlreadyPremium: '&8[&c&l»&8] &7The user is already a premium player!'
+forcePremiumErrorUserNotRegistered: '&8[&c&l»&8] &7The user is not registered!'
+forcePremiumErrorSecondFactorActivated: '&8[&c&l»&8] &7The user need to disable a second factor authorization!'
+forcePremiumErrorServersDown: '&8[&c&l»&8] &7Mojang servers are not responding!'
+forcePremiumErrorUserNotPremium: '&8[&c&l»&8] &7The user does not have a premium account!'
+forcePremiumErrorUserAlreadyExists: '&8[&c&l»&8] &7The premium player with such an premium id already exits!'
+forcePremiumSuccessPremiumTurnedOn: '&8[&a&l»&8] &7The user is a premium player now!'
+
+forceCrackedErrorFeatureDisabled: '&8[&c&l»&8] &7This server does not support changing an account type!'
+forceCrackedErrorUsage: '&8[&c&l»&8] &7Usage: /forcecracked <nickname|uuid>'
+forceCrackedErrorUserNotExist: '&8[&c&l»&8] &7Such a user is not exist!'
+forceCrackedErrorUserBedrock: '&8[&c&l»&8] &7The user is a bedrock player!'
+forceCrackedUserAlreadyCracked: '&8[&c&l»&8] &7The user is already a cracked player!'
+forceCrackedUserHasNotPassword: '&8[&c&l»&8] &7The user does not have a password!'
+forceCrackedSuccessCrackedTurnedOn: '&8[&a&l»&8] &7The user is a cracked player now!'

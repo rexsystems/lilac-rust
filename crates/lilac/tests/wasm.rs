@@ -12,39 +12,13 @@ use common::*;
 use lilac_protocol::buf::Writer;
 use lilac_protocol::PacketKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// Build the test plugin once. `None`: this machine can't build plugins.
 fn plugin() -> Option<&'static Path> {
     static BUILT: OnceLock<Option<PathBuf>> = OnceLock::new();
     BUILT
-        .get_or_init(|| {
-            let target = "wasm32-wasip2";
-            let libs = Command::new("rustc")
-                .args(["--print", "target-libdir", "--target", target])
-                .output()
-                .unwrap();
-            let libs = PathBuf::from(String::from_utf8(libs.stdout).unwrap().trim());
-            if !libs.exists() {
-                assert!(
-                    std::env::var_os("LILAC_WASM_TESTS").is_none(),
-                    "run rustup target add {target}"
-                );
-                eprintln!("{target} is not installed, skipping");
-                return None;
-            }
-            let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugin");
-            let status = Command::new(env!("CARGO"))
-                .args(["build", "--release", "--target", target, "--target-dir"])
-                .arg(&out)
-                .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugin"))
-                .status()
-                .unwrap();
-            assert!(status.success(), "the test plugin does not build");
-            Some(out.join(target).join("release/test_plugin.wasm"))
-        })
+        .get_or_init(|| build_plugin("tests/plugin", "test_plugin"))
         .as_deref()
 }
 

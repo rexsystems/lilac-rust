@@ -29,3 +29,12 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Slow on purpose or just big: without this the tests take minutes.
+[profile.dev.package]
+bcrypt.opt-level = 3
+blowfish.opt-level = 3
+argon2.opt-level = 3
+blake2.opt-level = 3
+cranelift-codegen.opt-level = 2
+regalloc2.opt-level = 2

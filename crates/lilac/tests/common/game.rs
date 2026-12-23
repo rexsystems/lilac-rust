@@ -257,6 +257,29 @@ impl Bot {
                     say(format!("kick {}", field_plain(&mut r, v, true)));
                     return None;
                 }
+                (State::Login, Some(PacketKind::EncryptionRequest)) => {
+                    // Up to 26.3: RSA. Whether the account is real is up to the
+                    // session server, which is a fake one here.
+                    use rsa::pkcs8::DecodePublicKey;
+                    r.string(20).ok()?;
+                    let key =
+                        rsa::RsaPublicKey::from_public_key_der(r.byte_array(512).ok()?).ok()?;
+                    let token = r.byte_array(64).ok()?.to_vec();
+                    let secret: [u8; 16] = rand::random();
+                    let mut body = Vec::new();
+                    for part in [&secret[..], &token] {
+                        let sealed = key
+                            .encrypt(&mut rand::thread_rng(), rsa::Pkcs1v15Encrypt, part)
+                            .ok()?;
+                        body.put_byte_array(&sealed);
+                    }
+                    let kind = PacketKind::EncryptionResponse;
+                    p.w.send(id_of(state, Direction::Serverbound, v, kind)?, &body)
+                        .await
+                        .ok()?;
+                    p.r.enable_encryption(&secret);
+                    p.w.enable_encryption(&secret);
+                }
                 (State::Login, Some(PacketKind::SetCompression)) => {
                     let t = Some(r.varint().ok()? as usize);
                     p.r.set_compression(t);

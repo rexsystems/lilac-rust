@@ -137,7 +137,7 @@ impl Lilac {
 
     /// Wait until the proxy printed something with this text.
     pub async fn wait_for(&self, text: &str) -> String {
-        for _ in 0..200 {
+        for _ in 0..500 {
             let line = self
                 .output
                 .lock()
@@ -493,4 +493,36 @@ pub async fn ping_json(port: u16) -> serde_json::Value {
     p.w.flush().await.unwrap();
     let resp = p.read().await.unwrap();
     serde_json::from_str(resp.reader().string(32767).unwrap()).unwrap()
+}
+
+/// Build a .wasm plugin; `dir` is relative to this crate. `None`: this machine
+/// can't build plugins.
+pub fn build_plugin(dir: &str, name: &str) -> Option<PathBuf> {
+    let target = "wasm32-wasip2";
+    let libs = Command::new("rustc")
+        .args(["--print", "target-libdir", "--target", target])
+        .output()
+        .unwrap();
+    let libs = PathBuf::from(String::from_utf8(libs.stdout).unwrap().trim());
+    if !libs.exists() {
+        assert!(
+            std::env::var_os("LILAC_WASM_TESTS").is_none(),
+            "run rustup target add {target}"
+        );
+        eprintln!("{target} is not installed, skipping");
+        return None;
+    }
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "--release", "--target", target, "--target-dir"])
+        .arg(&out)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(dir))
+        .status()
+        .unwrap();
+    assert!(status.success(), "{dir} does not build");
+    Some(
+        out.join(target)
+            .join("release")
+            .join(format!("{name}.wasm")),
+    )
 }
