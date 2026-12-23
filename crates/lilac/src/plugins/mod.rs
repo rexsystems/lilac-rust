@@ -26,7 +26,7 @@ use parking_lot::RwLock;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 /// Plugins that ship with Lilac and are written to the plugins folder on first start.
@@ -159,6 +159,8 @@ impl Plugin for Down {
 enum Job {
     Notify(Event),
     Command(Arc<dyn Plugin>, CommandCall),
+    /// Answered once everything before it has started.
+    Flush(oneshot::Sender<()>),
 }
 
 /// What to do after a server kicked a player.
@@ -219,6 +221,10 @@ impl PluginHost {
     /// Let every plugin finish. The proxy is stopping.
     pub async fn stop(&self) {
         let _one = self.0.reloading.lock().await;
+        // Players just left; plugins should hear about it first.
+        let (done, flushed) = oneshot::channel();
+        self.0.queue(Job::Flush(done));
+        let _ = timeout(STOP_TIMEOUT, flushed).await;
         let all = std::mem::take(&mut *self.0.plugins.write());
         stop_all(all).await;
     }
@@ -736,6 +742,9 @@ async fn start_jobs(host: Weak<Inner>, mut jobs: mpsc::UnboundedReceiver<Job>) {
                         }
                     });
                 }
+            }
+            Job::Flush(done) => {
+                let _ = done.send(());
             }
             Job::Command(plugin, call) => {
                 let name = call.name.clone();

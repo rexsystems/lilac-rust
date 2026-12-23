@@ -64,6 +64,24 @@ for a in r.get("assets", []):
   curl -fsSL "${AUTH[@]}" -H "Accept: application/octet-stream" -o lilac.new "$asset_url" || return 1
 }
 
+# Memory this container may use, in MB. Panels give installers 1 GB unless told otherwise.
+memory_mb() {
+  local bytes=max file
+  for file in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+    if [ -r "$file" ]; then
+      bytes=$(cat "$file")
+      break
+    fi
+  done
+  local total
+  total=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+  if [[ "$bytes" =~ ^[0-9]+$ ]] && [ $((bytes / 1048576)) -lt "$total" ]; then
+    echo $((bytes / 1048576))
+  else
+    echo "$total"
+  fi
+}
+
 build_from_source() {
   local ref="$VERSION"
   [ "$ref" = "latest" ] && ref=main
@@ -84,8 +102,20 @@ build_from_source() {
     git clone -q --depth 1 --branch "$ref" "$url" "$src"
   fi
   # Lighter than the full release profile, so it fits the install container's memory.
-  (cd "$src" && CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-    cargo build --release --locked -p lilac)
+  local memory options=()
+  memory=$(memory_mb)
+  if [ "$memory" -ge 2500 ]; then
+    export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    # The biggest steps take about 1.7 GB each.
+    export CARGO_BUILD_JOBS=$((memory / 2500))
+  else
+    echo "Only $memory MB of memory: building without support for .wasm plugins (such as LilacAuth)."
+    echo "Lua plugins work. For .wasm plugins install a release, or give installers 2.5 GB:"
+    echo "docker.installer_limits.memory in /etc/pterodactyl/config.yml on the node."
+    export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD_JOBS=1
+    options=(--no-default-features --config "profile.release.package.lilac.codegen-units=1")
+  fi
+  (cd "$src" && cargo build --release --locked -p lilac "${options[@]}")
   cp "$src/target/release/lilac" lilac.new
   rm -rf "$src"
 }

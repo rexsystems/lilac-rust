@@ -371,6 +371,17 @@ async fn waiting_handlers_overlap_and_news_starts_in_order() {
 }
 
 #[tokio::test]
+async fn stopping_tells_plugins_who_left() {
+    let src = "lilac.on('leave', function(p) lilac.save({ last = p.name }) end)";
+    let (proxy, d) = proxy("stop", &[("x.lua", src)]).await;
+    proxy.plugins().left(&player("Steve").0);
+    proxy.plugins().stop().await;
+    let saved = std::fs::read_to_string(d.join("plugins/data/x.json")).unwrap();
+    assert!(saved.contains("Steve"), "{saved}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
 async fn lua_services() {
     let src = r#"
         local db = lilac.database("sqlite:points.db")

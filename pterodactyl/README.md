@@ -10,7 +10,7 @@
    fine-grained token with **Contents: Read-only** on `rexsystems/lilac-rust` is enough. Put it in
    the egg's **GitHub token** variable (only admins see it).
 3. Create a server with the Lilac egg. One port (the default allocation) is all it needs; give
-   it 256 MB of memory or more. Building from source (when there is no release) fits in 1 GB.
+   it 256 MB of memory or more.
 4. Start it. The first start creates `lilac.yml`, the `plugins` folder and `data`. Edit
    `lilac.yml` in the file manager (servers, priorities, admins, forwarding secret) and type
    `lilac reload` in the console.
@@ -27,6 +27,11 @@ The **Lilac version** variable picks what gets installed:
 | `latest` (default) | Downloads the Linux binary from the newest release. If there is no release yet, it builds `main` from source instead (a few minutes). |
 | `v0.1.0` (a tag) | Downloads that release's binary. |
 | `main` (a branch) | Builds that branch from source. |
+
+Releases can do everything. Building from source needs 2.5 GB of memory for that; panels give
+installers 1 GB unless the node says otherwise (`docker.installer_limits.memory` in
+`/etc/pterodactyl/config.yml`). With less, Lilac is built without support for `.wasm` plugins, which
+fits in 1 GB, and the install log says so. Lua plugins always work.
 
 To update, change the version if you want and press **Reinstall** in the server's settings.
 `lilac.yml`, `plugins` and `data` are kept.
