@@ -40,25 +40,37 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-wasip2
       - run: |
-          for dir in crates/lilac-plugin crates/lilac/tests/plugin examples/welcome; do
+          for dir in crates/lilac-plugin crates/lilac/tests/plugin examples/welcome lilacauth; do
             (cd "$dir" && cargo fmt --check && cargo clippy --target wasm32-wasip2 -- -D warnings)
           done
       - run: cargo build --release --target wasm32-wasip2
         working-directory: examples/welcome
+      - run: cargo test && cargo build --release --locked --target wasm32-wasip2
+        working-directory: lilacauth
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lilacauth.wasm
+          path: lilacauth/target/wasm32-wasip2/release/lilacauth.wasm
 
   e2e:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: cargo build --release
+      - run: cargo build --release --target wasm32-wasip2
+        working-directory: lilacauth
       - run: npm ci
         working-directory: tests/e2e
       - run: node run.mjs
+        working-directory: tests/e2e
+      - run: node auth.mjs
         working-directory: tests/e2e
 
   release:

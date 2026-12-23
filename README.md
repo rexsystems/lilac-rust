@@ -16,9 +16,12 @@ It accepts clients from **1.8 up to 26.4.1** and needs no Java.
 - **Command suggestions:** `/server` with your server names, `/glist`, `/lilac` and plugin commands
   are added to the client's command list on 1.13+, and the arguments after them (player names,
   servers, IPs, on/off) are suggested as you type, on every version
-- **Lua plugins:** drop a `.lua` file in `plugins/` for events, commands, config files, saved data
-  and timers. Seven come with Lilac: maintenance, hub, staffchat, messages, announcer, chatguard
-  and discordlog. See [PLUGINS.md](PLUGINS.md)
+- **Plugins:** drop a `.lua` file in `plugins/` for something small, or a `.wasm` file written in Rust for
+  something big; both get the same events, databases, HTTP, titles, boss bars and timers. Seven Lua
+  plugins come with Lilac: maintenance, hub, staffchat, messages, announcer, chatguard and
+  discordlog. See [PLUGINS.md](PLUGINS.md)
+- **Accounts for cracked players:** [LilacAuth](lilacauth/README.md) runs as a plugin: register and login,
+  paid accounts without a password, limbo, sessions
 - **Forwarding:** Velocity modern forwarding, BungeeCord legacy forwarding, BungeeGuard
 - **Antibot:** connection and join rate limits per IP, open connection limit, account limit per IP,
   reconnect check, nickname filter (pattern, blacklist, similar-name bursts), shared register
@@ -63,9 +66,10 @@ AntiVPN does nothing until you enable at least one service (or a GeoIP database)
 | `data/firewall.yml` | Blocked and allowed IPs |
 | `data/antivpn-lists.yml` | AntiVPN allow and deny lists |
 | `data/antivpn-cache.json` | AntiVPN lookup cache |
-| `plugins/*.lua` | Plugins; the bundled ones are written here on first start |
-| `plugins/<name>.yml` | Each plugin's settings |
-| `plugins/data/<name>.json` | What each plugin saves (maintenance state, ignores, ...) |
+| `plugins/*.lua`, `plugins/*.wasm` | Plugins; the bundled ones are written here on first start |
+| `plugins/<name>.yml` | Each Lua plugin's settings |
+| `plugins/data/<name>.json` | What each Lua plugin saves (maintenance state, ignores, ...) |
+| `plugins/<name>/` | Everything a `.wasm` plugin keeps |
 
 Missing keys in `lilac.yml` keep their defaults, so old files keep working after updates.
 
@@ -85,7 +89,7 @@ Missing keys in `lilac.yml` keep their defaults, so old files keep working after
 | `/lilac lockdown on\|off` | `lilac.admin` | Turn away new players |
 | `/lilac firewall add\|remove\|allow\|disallow\|list` | `lilac.firewall` | Manage the firewall |
 | `/lilac antivpn status\|check\|allow\|deny\|remove\|clear-cache` | `lilac.antivpn` | AntiVPN tools |
-| `/lilac plugins [reload]` | `lilac.admin` | List or reload the Lua plugins |
+| `/lilac plugins [reload]` | `lilac.admin` | List or reload the plugins |
 
 The bundled plugins add more commands (`/maintenance`, `/hub`, `/sc`, `/msg`, `/r`, `/find`, ...);
 they are listed in [PLUGINS.md](PLUGINS.md).
@@ -102,11 +106,17 @@ cargo build --release
 
 The binary is `target/release/lilac`. Rust 1.98 or newer.
 
+Most of the build time is for running `.wasm` plugins. If you only use Lua plugins, `cargo build --release
+--no-default-features` makes a smaller Lilac in less time and memory.
+
 ## Tests
 
 ```bash
+rustup target add wasm32-wasip2 # for the tests with .wasm plugins; they are skipped without it
 cargo test                      # unit tests and integration tests against the real binary (Java 11+ for the 26.4 test)
-cd tests/e2e && npm ci && node run.mjs   # real protocol clients and servers, 16 versions
+cd tests/e2e && npm ci
+node run.mjs                    # real protocol clients and servers, 16 versions
+node auth.mjs                   # the same with LilacAuth (build lilacauth first, see its README)
 ```
 
 The end-to-end test starts two backend servers and Lilac for each version from 1.8.8 to 26.1,
@@ -119,6 +129,10 @@ nickname filter, rate limits and the firewall, the reconnect check and lockdown,
 the new compression start on both sides, a server switch, and the X25519 online-mode login
 against an independent Java client (`tests/kex/KexClient.java`) with a local session server,
 plus the maintenance plugin (login, ping) and argument suggestions.
+Plugins have their own: `tests/wasm.rs` makes a `.wasm` plugin crash, loop and eat memory while players are
+online, and `tests/auth.rs` tries to get past LilacAuth (moving, commands, a limbo that kicks or crashes, a broken
+plugin, many guesses, a paid account's name) and logs in with a database from Velocity. Set `LILAC_TEST_MYSQL` and
+`LILAC_TEST_POSTGRES` to addresses of empty databases to test those too.
 Everything runs on 127.0.0.1.
 
 ## How it is built
@@ -128,17 +142,20 @@ Everything runs on 127.0.0.1.
   `tools/gen_packets.py`; every other packet is forwarded as raw bytes, so new game content
   doesn't need proxy updates.
 - `crates/lilac`: the proxy (`initial.rs` login, `session.rs` forwarding and switching,
-  `backend.rs`, `forwarding.rs`), the protection layer in `shield/`, and the Lua plugin host in
-  `plugins.rs` (Lua 5.4, built in, nothing to install). The bundled plugins live in `plugins/`.
+  `backend.rs`, `forwarding.rs`), the protection layer in `shield/`, and the plugins in `plugins/`: one
+  event model (`event.rs`, `mod.rs`), Lua 5.4 (`lua.rs`), WebAssembly with wasmtime (`wasm.rs`) and what both
+  use (`services/`). The bundled plugins live in `plugins/` at the top.
+- `crates/lilac-plugin`: the contract for `.wasm` plugins (`wit/plugin.wit`) and the Rust SDK.
+- `lilacauth`: LilacAuth, a plugin apart from the proxy with its own license.
 
 ## Not there yet
 
-- BungeeCord and Velocity plugins are Java and can't run here; Lilac has its own Lua plugins.
+- BungeeCord and Velocity plugins are Java and can't run here; Lilac has its own.
 - Like BungeeCord, a plugin that blocks a chat message drops it. On 1.19.1+ backends that enforce
   secure chat, dropping a signed message can make the backend reject that player's next message;
   set `enforce-secure-chat=false` on the backends if you block chat with plugins.
 
 ## License
 
-MIT. The packet id table is generated from data in
+MIT, except the `lilacauth` folder, which is AGPL-3.0-only and not part of Lilac's binary. The packet id table is generated from data in
 [BungeeCord](https://github.com/SpigotMC/BungeeCord); all code here is new.

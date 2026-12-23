@@ -21,7 +21,7 @@ def build() -> str:
         "name": "Lilac",
         "author": "145327583+alexutzerion5@users.noreply.github.com",
         "description": "Lilac: a Minecraft proxy written in Rust, like BungeeCord or Velocity, for 1.8 to 26.4.1, "
-        "with antibot, AntiVPN, firewall and Lua plugins built in.",
+        "with antibot, AntiVPN, firewall and plugins built in.",
         "features": None,
         "docker_images": {"Debian": "ghcr.io/pterodactyl/yolks:debian"},
         "file_denylist": [],

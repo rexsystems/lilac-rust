@@ -45,5 +45,5 @@ plugin commands such as `maintenance on`, and `stop`, which the panel's Stop but
 |---|---|
 | `lilac` | The program |
 | `lilac.yml` | Settings |
-| `plugins/` | Lua plugins and their settings (see `PLUGINS.md`) |
+| `plugins/` | Plugins (`.lua` and `.wasm`) and their settings (see `PLUGINS.md`) |
 | `data/` | Firewall, AntiVPN lists and cache |

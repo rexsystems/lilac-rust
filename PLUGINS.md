@@ -1,9 +1,15 @@
 # Lilac plugins
 
-Lilac runs plugins written in [Lua 5.4](https://www.lua.org/manual/5.4/). Every `.lua` file in
-the `plugins/` folder next to `lilac.yml` is a plugin with its own Lua state, so plugins can't
-break each other. A plugin that fails to load is skipped with a warning, and an error in a
-handler is logged without touching the player. `/lilac plugins reload` loads them all again.
+Everything in the `plugins/` folder next to `lilac.yml` that ends in `.lua` or `.wasm` is a plugin.
+
+- **Lua** for small things: one file, no build step. Edit, then `/lilac plugins reload`.
+- **WebAssembly** (`.wasm`), written in Rust, for big or fast ones. A `.wasm` plugin sees only its own
+  folder, has a memory limit, and when it crashes or loops forever only that plugin stops and
+  starts again. See [Plugins in Rust](#plugins-in-rust).
+
+Both get the same events and can do the same things. A plugin that fails to load is skipped with an
+error in the console, and an error in a handler is logged without touching the player.
+`/lilac plugins` lists them, `/lilac plugins reload` loads them all again.
 
 On the first start Lilac writes the bundled plugins to `plugins/`. Delete a file to remove a
 plugin; edit its `.yml` to change its settings, then reload.
@@ -23,7 +29,44 @@ plugin; edit its `.yml` to change its settings, then reload.
 Permissions come from `lilac.yml` (`permissions.admins` have all of them, `permissions.players`
 grants single ones or `something.*`).
 
-## Writing a plugin
+[LilacAuth](lilacauth/README.md) (register and login, paid accounts, limbo) is a `.wasm` plugin you add
+yourself: put `lilacauth.wasm` into `plugins/`.
+
+## Events
+
+| Lua | Rust | When | Answers |
+|---|---|---|---|
+| `pre_login` | `pre_login` | A player connects, before the account is checked | turn away, check the account with Mojang, don't check it |
+| `login` | `login` | The account is known | turn away, another UUID |
+| `join` | `joined` | The player is in | |
+| `choose_server` | `choose_server` | The first server after login | another server, turn away |
+| `pre_connect` | `pre_connect` | Before **every** move: `/server`, a plugin, a kick, each server Lilac tries when joining | another server, don't go |
+| `connected` | `connected` | The player is in a server's world, also the first time (`from` is empty then) | |
+| `switch` | | Like `connected`, without the first server | |
+| `kick` | `kicked` | A server kicked the player | another server, disconnect |
+| `chat` | `chat` | A chat message | drop it |
+| `pre_command` | `pre_command` | Every command, before Lilac, plugins or the server see it | drop it |
+| `command` | `server_command` | A command that goes on to the server | drop it |
+| `ping` | `ping` | Server list ping | another entry |
+| `plugin_message` | `plugin_message` | A plugin message on a channel the plugin asked for | don't pass it on |
+| `leave` | `left` | The player is gone | |
+
+**Order.** Handlers run by priority, the highest first, then by plugin name. The first "no" ends an
+event that asks a question; other changes are seen by the plugins after. When a plugin sends a player to
+another server in `pre_connect`, everybody is asked again about that server, so nobody gets past a
+plugin that guards it.
+
+**Waiting.** Handlers may wait (for a database, a timer, a website) without holding up other players
+or handlers. The player an event is about does wait for the answer when the event asks a question.
+`join`, `connected`, `switch`, `leave` and plugin commands hold nobody up, but they start in the order
+they happened. A question that gets no answer in `plugins.event-timeout-ms` goes on without that plugin.
+
+**Guards.** A plugin that protects something (logins, a server) says it is *fail-closed*. When it
+crashes, does not answer, or no longer loads after a reload, the answer to the questions it listens to is no
+instead of yes. Also list it under `plugins.required` in `lilac.yml`: then nobody can log in until it runs,
+even if it never loaded.
+
+## Plugins in Lua
 
 ```lua
 -- plugins/welcome.lua
@@ -42,26 +85,29 @@ lilac.command({
 })
 ```
 
-Messages are MiniMessage everywhere. Use `lilac.escape(text)` before putting what a player typed
-into a message, so they can't inject tags.
+Every plugin has its own [Lua 5.4](https://www.lua.org/manual/5.4/) state. Messages are MiniMessage
+everywhere. Use `lilac.escape(text)` before putting what a player typed into a message, so they can't
+inject tags.
 
-### Events: `lilac.on(event, function)`
+### `lilac.on(event, function, priority?)`
 
 | Event | Arguments | Return |
 |---|---|---|
-| `login` | player (name, uuid, ip, version, version_name) | a string to turn the player away with that message |
-| `join` | player | |
-| `leave` | player | |
-| `switch` | player, from (nil on first join), to | |
-| `kick` | player, server, reason | (the backend kicked them) |
-| `chat` | player, message | `false` to block the message |
-| `command` | player, command without the slash | `false` to block it (only commands that go to the backend) |
-| `ping` | table: ip, version, version_name, motd, online, max | the table, changed, to change the server list entry |
+| `pre_login` | table: name, ip, version, version_name, host, claimed_uuid, online_mode | a string to turn the player away, or `{ online_mode = true/false }` |
+| `login` | player | a string to turn the player away, or `{ uuid = "..." }` |
+| `join`, `leave` | player | |
+| `choose_server` | player, server | `{ server = "name" }`, or `false, "text"` to turn away |
+| `pre_connect` | player, from, to | `{ server = "name" }`, or `false, "text"` to stay |
+| `connected`, `switch` | player, from, to | |
+| `kick` | player, server, reason | `{ server = "name" }`, or `{ deny = "text" }` to disconnect |
+| `chat`, `pre_command`, `command` | player, text (commands without the slash) | `false` to block it, `false, "text"` to also tell the player why |
+| `ping` | table: ip, version, version_name, motd, online, max | the table, changed |
+| `plugin_message` | player, channel, data, `"server"` or `"client"` | `false` to keep it from going on |
 
-A player is a table with `name`, `uuid`, `ip`, `version` (protocol number), `version_name` and
-`server`. Handlers for `chat` and `command` run in file-name order and the first `false` wins.
+A player is a table with `name`, `uuid`, `ip`, `version` (protocol number), `version_name`, `host`,
+`premium` (the account was checked with Mojang) and `server`.
 
-### Commands: `lilac.command{...}`
+### `lilac.command{...}`
 
 `name`, optional `aliases`, optional `permission`, `run = function(sender, args)` and optional
 `suggest = function(sender, args)` returning the words to suggest for the last argument (Lilac
@@ -72,25 +118,117 @@ command with the same name.
 
 ### Functions
 
+Where a function takes a player, that is a name or a UUID. It returns `false` if they are not online.
+
 | Function | |
 |---|---|
 | `lilac.config(defaults)` | Read `plugins/<name>.yml` over the defaults and write back any new keys |
 | `lilac.load()` / `lilac.save(table)` | Keep data in `plugins/data/<name>.json` |
 | `lilac.players()` / `lilac.player(name)` / `lilac.online()` | Who is online |
 | `lilac.servers()` / `lilac.server_players(server)` | Servers and who is on them |
-| `lilac.message(name, text)` | Message one player (`"CONSOLE"` prints to the console) |
+| `lilac.message(player, text)` | Message one player (`"CONSOLE"` prints to the console) |
+| `lilac.action_bar(player, text)` | Text above the hotbar |
+| `lilac.title(player, { title, subtitle, fade_in, stay, fade_out })` | A title; times in seconds |
+| `lilac.boss_bar(player, id, { text, progress, color, style })` | Show or change a boss bar (1.9+). `progress` 0 to 1; `color` pink, blue, red, green, yellow, purple, white; `style` solid, notched6, notched10, notched12, notched20 |
+| `lilac.hide_boss_bar(player, id)` | Boss bars stay through server switches until you hide them |
 | `lilac.broadcast(text, permission?)` | Message everyone, or everyone with a permission |
-| `lilac.kick(name, text?)` / `lilac.connect(name, server)` | Kick or move a player |
+| `lilac.kick(player, text?)` / `lilac.connect(player, server)` | Kick or start to move a player |
 | `lilac.has_permission(player or name, permission)` | Permission check, also for players still logging in |
+| `lilac.channel(name)` | Get `plugin_message` events for this channel |
+| `lilac.send_to_server(player, channel, data)` / `lilac.send_to_client(...)` | Send a plugin message |
+| `lilac.fail_closed()` | This plugin is a guard, see above |
 | `lilac.every(seconds, fn)` / `lilac.after(seconds, fn)` / `lilac.cancel(id)` | Timers; they stop when the plugin is reloaded |
+| `lilac.sleep(seconds)` | Wait here |
+| `lilac.http({ url, method, headers, body or json, timeout })` | A web request. Returns `{ status, headers, body }`, or `nil, error` |
 | `lilac.http_post(url, table)` | Send JSON in the background (webhooks) |
+| `lilac.json_encode(value)` / `lilac.json_decode(text)` | JSON |
+| `lilac.database(url)` | See below |
+| `lilac.hash_password(text, "bcrypt" or "argon2id")` / `lilac.verify_password(text, hash)` | Slow password hashes, computed on other threads |
 | `lilac.escape(text)` / `lilac.strip(text)` | Escape player text / remove formatting |
 | `lilac.log(text)` / `lilac.warn(text)` | Write to the console |
 | `lilac.time()` | Seconds since 1970, with fractions |
 | `lilac.version` / `lilac.plugin` | Lilac's version and this plugin's name |
 
-Handlers run on the connection that triggered them, so keep them quick: no long loops. Use
-timers for work that repeats.
+Waiting for one of these is fine; computing for long is not, so no long loops.
+
+```lua
+local db = lilac.database("sqlite:points.db")  -- plugins/data/<name>/points.db
+-- or mysql://user:password@host/database, or postgres://...
+db:execute("CREATE TABLE IF NOT EXISTS points (name VARCHAR(16) PRIMARY KEY, n INT)")
+db:execute("INSERT INTO points VALUES (?, ?)", "Alex", 5)       -- returns the number of changed rows
+for _, row in ipairs(db:query("SELECT * FROM points WHERE n > ?", 3)) do print(row.name, row.n) end
+db:transaction({ { "UPDATE points SET n = n - ?", 1 }, { "DELETE FROM points WHERE n < ?", 0 } })
+```
+
+Placeholders are `?` on every database (`??` is a plain question mark on PostgreSQL). Errors are raised;
+catch them with `pcall`. PostgreSQL is strict about types: write `CAST(? AS timestamp)` where a column wants more
+than text or a number.
+
+## Plugins in Rust
+
+The SDK is `crates/lilac-plugin`; [examples/welcome](examples/welcome/src/lib.rs) is a complete plugin with
+a database, a boss bar and a command.
+
+```sh
+rustup target add wasm32-wasip2
+cargo new --lib welcome
+```
+
+```toml
+# Cargo.toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lilac-plugin = { git = "https://github.com/rexsystems/lilac-rust" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+```
+
+```rust
+use lilac_plugin::prelude::*;
+
+struct Welcome;
+
+impl Plugin for Welcome {
+    async fn init(reg: &mut Registration) -> Result<Self> {
+        reg.on(EventKind::Joined).command("hello");
+        Ok(Welcome)
+    }
+
+    async fn joined(&self, player: Player) {
+        player.message("<green>Welcome!");
+    }
+
+    async fn command(&self, call: CommandCall) {
+        call.sender.reply("<gray>Hello yourself.");
+    }
+}
+
+lilac_plugin::export!(Welcome);
+```
+
+`cargo build --release --target wasm32-wasip2`, then copy
+`target/wasm32-wasip2/release/welcome.wasm` to `plugins/`.
+
+- **Events** are methods of the `Plugin` trait; `init` lists the ones you want. A handler that is not listed
+  is never called.
+- **State**: a plugin runs on one thread, but handlers overlap while they wait. Use `Cell` and `RefCell`,
+  and don't hold a `RefCell` borrow across an `.await`.
+- **Files**: `/` is `plugins/<name>/`. Nothing else on the disk is there, and no network except through
+  `http` and `db`.
+- **Services**: `proxy` (players, servers, messages), `db`, `http`, `password`, `task` (timers, background work), `log`.
+- **Limits**: `plugins.memory-mb` in `lilac.yml` (128 by default), and 2 seconds of computing without a
+  pause. After a crash the plugin starts again after 1 second, then 2, 4, up to 60. What it kept in memory is gone;
+  `proxy::players()` tells who is online.
+- **Guards** call `reg.fail_closed()`. An error from `init` keeps the plugin from loading, so a guard should
+  rather load and refuse, like LilacAuth does.
+
+The contract behind the SDK is [plugin.wit](crates/lilac-plugin/wit/plugin.wit), a WebAssembly component world,
+so other languages that compile to components with async exports can be used too.
 
 ### Blocking chat on 1.19.1+
 
