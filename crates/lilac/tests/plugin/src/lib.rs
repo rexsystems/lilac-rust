@@ -35,6 +35,7 @@ impl Plugin for Test {
         }
         for c in [
             "log", "crash", "spin", "eat", "ui", "query", "hash", "files", "slow", "hello",
+            "bounce",
         ] {
             reg.command(c);
         }
@@ -157,6 +158,11 @@ impl Plugin for Test {
                 call.args
             )),
             "secret" => to.reply("the secret"),
+            "bounce" => {
+                let p = to.player().expect("a player");
+                p.connect("b");
+                p.kick("caught on the way");
+            }
             "slow" => {
                 task::sleep(Duration::from_millis(600)).await;
                 to.reply("slow done");

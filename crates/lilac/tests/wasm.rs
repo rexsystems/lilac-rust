@@ -209,6 +209,12 @@ async fn logins_and_kicks() {
         net.a.kick_everyone("to locked");
         assert!(p.wait_for("kick").await.contains("to locked"));
     }
+    // Kicked in the middle of a move, the player still reads why.
+    for v in VERSIONS {
+        let mut p = net.player(v, "Moving").await;
+        p.chat("/bounce");
+        assert!(p.wait_for("kick").await.contains("caught on the way"));
+    }
     // 1.19.1+ servers are told the player's UUID, so the plugin's choice shows there.
     let _seven = net.player(V1_20_4, "Seven").await;
     let joined = net.a.wait_for("join Seven").await;

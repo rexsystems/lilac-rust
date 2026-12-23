@@ -1112,7 +1112,12 @@ impl<'a> Session<'a> {
     }
 
     async fn kick(&mut self, reason: &Component) {
-        let state = self.client_state;
+        // On the way to another server the client already reads configuration
+        // packets, also before it said so.
+        let state = match self.pending {
+            Pending::ConfigAck(_) => State::Configuration,
+            _ => self.client_state,
+        };
         if let Some(id) = id_of(state, Direction::Clientbound, self.v, PacketKind::Kick) {
             let mut body = Vec::new();
             packets::write_kick(&mut body, reason, self.v);

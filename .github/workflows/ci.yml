@@ -9,6 +9,17 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8
+        env: { MYSQL_DATABASE: lilac, MYSQL_ROOT_PASSWORD: lilac }
+        ports: ['3306:3306']
+        options: --health-cmd "mysqladmin ping -plilac" --health-interval 5s --health-retries 20
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_DB: lilac, POSTGRES_PASSWORD: lilac }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -27,6 +38,8 @@ jobs:
         env:
           # Fail instead of skipping when the .wasm test plugin can't be built.
           LILAC_WASM_TESTS: 1
+          LILAC_TEST_MYSQL: mysql://root:lilac@127.0.0.1:3306/lilac
+          LILAC_TEST_POSTGRES: postgres://postgres:lilac@127.0.0.1:5432/lilac
       # Lilac also builds without support for .wasm plugins.
       - run: cargo clippy -p lilac --no-default-features -- -D warnings
 

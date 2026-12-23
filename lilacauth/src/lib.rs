@@ -83,8 +83,12 @@ impl LilacAuth {
         self.auth.borrow().clone()
     }
 
-    fn online(&self, p: &Player) -> Option<(Rc<Auth>, Rc<Online>)> {
+    async fn online(&self, p: &Player) -> Option<(Rc<Auth>, Rc<Online>)> {
         let auth = self.auth()?;
+        // Right after a restart the player may be here already.
+        if auth.online(p).is_none() && proxy::find_player(&p.uuid).is_some() {
+            auth.adopt(p).await;
+        }
         let online = auth.online(p)?;
         Some((auth, online))
     }
@@ -204,7 +208,7 @@ impl Plugin for LilacAuth {
     }
 
     async fn joined(&self, p: Player) {
-        if let Some((auth, online)) = self.online(&p) {
+        if let Some((auth, online)) = self.online(&p).await {
             auth.welcome(&online).await;
         }
     }
@@ -218,7 +222,7 @@ impl Plugin for LilacAuth {
     }
 
     async fn choose_server(&self, e: ChooseServerEvent) -> Connect {
-        let Some((auth, online)) = self.online(&e.player) else {
+        let Some((auth, online)) = self.online(&e.player).await else {
             return Connect::Deny(String::new());
         };
         match auth.first_server(&online).await {
@@ -228,12 +232,11 @@ impl Plugin for LilacAuth {
     }
 
     async fn pre_connect(&self, e: PreConnectEvent) -> Connect {
-        let Some(auth) = self.auth() else {
+        let Some((auth, online)) = self.online(&e.player).await else {
             return Connect::Deny(String::new());
         };
         let s = auth.settings();
-        let logged = auth.online(&e.player).is_some_and(|o| o.logged.get());
-        if logged || s.limbo.is_empty() || s.limbo.contains(&e.to) {
+        if online.logged.get() || s.limbo.is_empty() || s.limbo.contains(&e.to) {
             Connect::Allow
         } else {
             Connect::Deny(String::new())
@@ -241,7 +244,7 @@ impl Plugin for LilacAuth {
     }
 
     async fn connected(&self, e: ConnectedEvent) {
-        let Some((auth, online)) = self.online(&e.player) else {
+        let Some((auth, online)) = self.online(&e.player).await else {
             return;
         };
         if online.redirected.take() {
@@ -251,7 +254,7 @@ impl Plugin for LilacAuth {
     }
 
     async fn kicked(&self, e: KickedEvent) -> Kicked {
-        let Some((auth, online)) = self.online(&e.player) else {
+        let Some((auth, online)) = self.online(&e.player).await else {
             return Kicked::Default;
         };
         let s = auth.settings();
@@ -270,14 +273,14 @@ impl Plugin for LilacAuth {
     }
 
     async fn chat(&self, p: Player, _: String) -> Verdict {
-        match self.online(&p) {
+        match self.online(&p).await {
             Some((_, o)) if o.logged.get() => Verdict::Allow,
             _ => Verdict::Block,
         }
     }
 
     async fn pre_command(&self, p: Player, command: String) -> Verdict {
-        let Some((auth, online)) = self.online(&p) else {
+        let Some((auth, online)) = self.online(&p).await else {
             return Verdict::Block;
         };
         if online.logged.get() || auth.settings().works_logged_out(&command) {
@@ -573,6 +576,10 @@ impl Auth {
                 return;
             }
         };
+        // Someone else may have done this while the database answered.
+        if self.online(p).is_some() {
+            return;
+        }
         let logged = (profile.is_premium() && p.premium) || profile.has_session(&p.ip, now());
         let online = self.add(p, p.uuid.clone(), profile, logged);
         if logged {
