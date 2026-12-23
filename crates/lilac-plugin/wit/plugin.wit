@@ -1,0 +1,315 @@
+/// The Lilac plugin API. A plugin is a WebAssembly component that implements
+/// the `plugin` world. Text shown to players is MiniMessage.
+package lilac:plugin@0.1.0;
+
+interface types {
+  record player {
+    /// With dashes, lower case.
+    uuid: string,
+    name: string,
+    ip: string,
+    /// Protocol number, for example 765 for 1.20.4.
+    protocol: s32,
+    version-name: string,
+    /// Address the player typed.
+    host: string,
+    /// The account was checked with Mojang.
+    premium: bool,
+    server: option<string>,
+  }
+
+  record server {
+    name: string,
+    restricted: bool,
+    online: u32,
+  }
+
+  enum side { server, client }
+
+  /// Times are in ticks (20 per second).
+  record title {
+    title: string,
+    subtitle: string,
+    fade-in: u32,
+    stay: u32,
+    fade-out: u32,
+  }
+
+  enum bar-color { pink, blue, red, green, yellow, purple, white }
+  enum bar-style { solid, notched6, notched10, notched12, notched20 }
+
+  record boss-bar {
+    text: string,
+    /// 0.0 to 1.0
+    progress: f32,
+    color: bar-color,
+    style: bar-style,
+  }
+}
+
+/// Players and servers. A `player` argument is a name or a UUID; functions
+/// that act on a player return false when they are not online.
+interface proxy {
+  use types.{player, server, side, title, boss-bar};
+
+  /// Lilac's version.
+  version: func() -> string;
+  players: func() -> list<player>;
+  find-player: func(player: string) -> option<player>;
+  servers: func() -> list<server>;
+  /// Also works for players who are still logging in.
+  has-permission: func(name: string, uuid: string, permission: string) -> bool;
+
+  message: func(player: string, text: string) -> bool;
+  action-bar: func(player: string, text: string) -> bool;
+  show-title: func(player: string, title: title) -> bool;
+  /// Shows the bar, or updates the one with the same id. Ids are private to the plugin.
+  /// Clients before 1.9 have no boss bars and see nothing.
+  show-boss-bar: func(player: string, id: string, bar: boss-bar) -> bool;
+  hide-boss-bar: func(player: string, id: string) -> bool;
+  broadcast: func(text: string, permission: option<string>);
+  kick: func(player: string, reason: string) -> bool;
+  /// Start moving a player. The `connected` event tells when they arrive.
+  /// False if the player or the server does not exist.
+  connect: func(player: string, server: string) -> bool;
+  /// Send a plugin message to the player's server or to their client.
+  send-plugin-message: func(player: string, to: side, channel: string, data: list<u8>) -> bool;
+}
+
+interface logging {
+  enum level { debug, info, warn, error }
+  log: func(level: level, message: string);
+}
+
+interface timer {
+  sleep: async func(milliseconds: u64);
+}
+
+/// SQLite, MySQL/MariaDB and PostgreSQL. Work happens outside the plugin, so
+/// other events keep running while a query is in progress.
+interface database {
+  variant value { null, integer(s64), real(f64), text(string), blob(list<u8>) }
+
+  record rows {
+    columns: list<string>,
+    rows: list<list<value>>,
+  }
+
+  record statement {
+    sql: string,
+    params: list<value>,
+  }
+
+  enum error-kind { unique-violation, connection, other }
+  record error { kind: error-kind, message: string }
+
+  resource connection {
+    /// `sqlite:data.db` (inside the plugin's folder), `mysql://user:pass@host/db`
+    /// or `postgres://user:pass@host/db`.
+    open: static async func(url: string) -> result<connection, error>;
+    /// Placeholders are `?` for every database.
+    query: async func(statement: statement) -> result<rows, error>;
+    /// Returns the number of changed rows.
+    execute: async func(statement: statement) -> result<u64, error>;
+    /// Run all statements or none of them.
+    transaction: async func(statements: list<statement>) -> result<list<u64>, error>;
+  }
+}
+
+/// Slow password hashes, computed on the proxy's worker threads.
+interface passwords {
+  variant algorithm {
+    /// Cost, 4 to 16.
+    bcrypt(u32),
+    argon2id,
+  }
+  hash: async func(password: string, algorithm: algorithm) -> result<string, string>;
+  /// Accepts bcrypt ($2a$, $2b$, $2y$) and argon2 hashes.
+  verify: async func(password: string, hash: string) -> result<bool, string>;
+}
+
+interface http {
+  record request {
+    method: string,
+    url: string,
+    headers: list<tuple<string, string>>,
+    body: option<list<u8>>,
+    timeout-ms: u32,
+  }
+  record response {
+    status: u16,
+    headers: list<tuple<string, string>>,
+    body: list<u8>,
+  }
+  send: async func(request: request) -> result<response, string>;
+}
+
+/// What the proxy calls in the plugin. Calls overlap: while one handler waits
+/// (for a query, a timer, ...) others run.
+interface handler {
+  use types.{player, side};
+
+  enum event-kind {
+    pre-login, login, joined, left, choose-server, pre-connect, connected,
+    kicked, chat, pre-command, command, ping, plugin-message,
+  }
+
+  record subscription {
+    event: event-kind,
+    /// Higher runs first. Equal priorities run in plugin name order.
+    priority: s32,
+  }
+
+  record command-spec {
+    name: string,
+    aliases: list<string>,
+    permission: option<string>,
+  }
+
+  record registration {
+    events: list<subscription>,
+    commands: list<command-spec>,
+    /// Plugin message channels this plugin handles. Without a listed channel
+    /// the plugin gets no `plugin-message` events.
+    channels: list<string>,
+    /// For plugins that guard access: when this plugin crashes or does not
+    /// answer in time, deny instead of letting the event through.
+    fail-closed: bool,
+  }
+
+  record pre-login-event {
+    name: string,
+    ip: string,
+    protocol: s32,
+    host: string,
+    /// UUID the client says it has (1.19.1+). Not verified.
+    claimed-uuid: option<string>,
+    /// Whether the proxy would check the account with Mojang.
+    online-mode: bool,
+  }
+
+  record login-event {
+    /// `player.uuid` is the UUID the player will get.
+    player: player,
+  }
+
+  record choose-server-event {
+    player: player,
+    /// What the proxy would pick.
+    server: option<string>,
+  }
+
+  record pre-connect-event {
+    player: player,
+    %from: option<string>,
+    to: string,
+  }
+
+  record connected-event {
+    player: player,
+    /// None on the first server after joining.
+    %from: option<string>,
+    to: string,
+  }
+
+  record kicked-event {
+    player: player,
+    server: string,
+    /// Plain text.
+    reason: string,
+  }
+
+  record chat-event {
+    player: player,
+    /// Chat text, or the command without its slash.
+    text: string,
+  }
+
+  record ping-info {
+    ip: string,
+    protocol: s32,
+    version-name: string,
+    motd: string,
+    online: s64,
+    max: s64,
+  }
+
+  record plugin-message-event {
+    player: player,
+    /// Who sent it.
+    source: side,
+    channel: string,
+    data: list<u8>,
+  }
+
+  variant event {
+    /// Before the account is checked. Outcomes: deny, online, offline.
+    pre-login(pre-login-event),
+    /// The account is known. Outcomes: deny, uuid.
+    login(login-event),
+    joined(player),
+    left(player),
+    /// First server after login. Outcomes: server, deny (kicks).
+    choose-server(choose-server-event),
+    /// Before a move to another server, whoever asked for it. Outcomes: deny
+    /// (stay; the text is sent as a message unless empty), server.
+    pre-connect(pre-connect-event),
+    connected(connected-event),
+    /// The server kicked the player. Outcomes: server (go there), deny (disconnect
+    /// with this text). Otherwise the proxy tries the servers in `priorities`.
+    kicked(kicked-event),
+    /// Outcome: deny (drop it; the text is sent as a message unless empty).
+    chat(chat-event),
+    /// Every command, before the proxy, plugins or the server see it. Outcome: deny.
+    pre-command(chat-event),
+    /// Only commands that go on to the server. Outcome: deny.
+    command(chat-event),
+    /// Server list ping. Outcome: ping.
+    ping(ping-info),
+    /// On a channel this plugin registered. Outcome: deny (do not pass it on).
+    plugin-message(plugin-message-event),
+  }
+
+  variant outcome {
+    pass,
+    deny(string),
+    /// Check the account with Mojang.
+    online,
+    /// Let them in without a check, with an offline UUID.
+    offline,
+    uuid(string),
+    server(string),
+    ping(ping-info),
+  }
+
+  variant sender { console, player(player) }
+
+  record command-call {
+    sender: sender,
+    /// The command's name, also when an alias was typed.
+    name: string,
+    args: list<string>,
+  }
+
+  /// Called once after loading. An error stops the plugin from loading.
+  init: async func() -> result<registration, string>;
+  /// Background work, started after `init`. May run for as long as the plugin does.
+  run: async func();
+  on-event: async func(event: event) -> outcome;
+  on-command: async func(call: command-call);
+  /// Words to suggest for the last argument. Lilac filters them by what was typed.
+  on-suggest: async func(call: command-call) -> list<string>;
+  /// The proxy is stopping or reloading plugins.
+  shutdown: async func();
+}
+
+world plugin {
+  import types;
+  import proxy;
+  import logging;
+  import timer;
+  import database;
+  import passwords;
+  import http;
+  export handler;
+}

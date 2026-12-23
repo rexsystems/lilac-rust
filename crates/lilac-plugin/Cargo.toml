@@ -1,0 +1,13 @@
+[package]
+name = "lilac-plugin"
+description = "Write plugins for the Lilac Minecraft proxy in Rust, compiled to WebAssembly"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/rexsystems/lilac-rust"
+
+# Its own workspace: plugins are built for wasm32-wasip2, not for the host.
+[workspace]
+
+[dependencies]
+wit-bindgen = { version = "0.64", features = ["async-spawn"] }
