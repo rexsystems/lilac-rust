@@ -6,7 +6,6 @@ use crate::commands;
 use crate::initial::Conn;
 use crate::plugins::{AfterKick, Side};
 use crate::proxy::{PlayerHandle, Proxy, SessionCmd};
-use lilac_protocol::buf::Writer;
 use lilac_protocol::codec::{CodecError, Packet};
 use lilac_protocol::minimessage;
 use lilac_protocol::packets::{self, BossBar, Built, JoinGame};
@@ -74,6 +73,8 @@ pub struct Session<'a> {
     teams: HashSet<String>,
     objectives: HashSet<String>,
     tab: HashSet<Uuid>,
+    /// The same for 1.7, which lists players by name.
+    tab_names: HashSet<String>,
     // Packet flood counters.
     window: Instant,
     window_packets: u32,
@@ -115,6 +116,7 @@ impl<'a> Session<'a> {
             teams: HashSet::new(),
             objectives: HashSet::new(),
             tab: HashSet::new(),
+            tab_names: HashSet::new(),
             window: Instant::now(),
             window_packets: 0,
             window_bytes: 0,
@@ -196,6 +198,8 @@ impl<'a> Session<'a> {
                 self.kick(&reason).await;
                 Flow::End
             }
+            // 1.7 has no action bar.
+            SessionCmd::ActionBar(_) if self.v < V1_8 => Flow::Continue,
             SessionCmd::ActionBar(text) => {
                 self.show(vec![packets::action_bar(&text, self.v)]).await;
                 Flow::Continue
@@ -229,7 +233,7 @@ impl<'a> Session<'a> {
                 match to {
                     Side::Client => {
                         let mut body = Vec::new();
-                        packets::PluginMessage { channel, data }.write(&mut body);
+                        packets::PluginMessage { channel, data }.write(self.v, &mut body);
                         self.show(vec![(PacketKind::PluginMessage, body)]).await;
                     }
                     Side::Server => {
@@ -459,8 +463,11 @@ impl<'a> Session<'a> {
         if !plugins.wants_channel(channel) {
             return true;
         }
+        let Ok(data) = packets::PluginMessage::read_data(&mut r, self.v) else {
+            return true;
+        };
         plugins
-            .plugin_message(&self.handle, source, channel, r.rest())
+            .plugin_message(&self.handle, source, channel, data)
             .await
     }
 
@@ -480,7 +487,7 @@ impl<'a> Session<'a> {
     }
 
     fn remember_brand(&mut self, p: &Packet) {
-        if let Ok(pm) = packets::PluginMessage::read(&mut p.reader()) {
+        if let Ok(pm) = packets::PluginMessage::read(&mut p.reader(), self.v) {
             if pm.is_brand() {
                 self.brand = Some(p.body().to_vec());
             }
@@ -681,7 +688,7 @@ impl<'a> Session<'a> {
                 }
             }
             Some(PacketKind::ScoreboardObjective) => {
-                if let Ok((name, action)) = packets::read_objective(&mut r) {
+                if let Ok((name, action)) = packets::read_objective(&mut r, v) {
                     match action {
                         0 => {
                             self.objectives.insert(name);
@@ -690,6 +697,15 @@ impl<'a> Session<'a> {
                             self.objectives.remove(&name);
                         }
                         _ => {}
+                    }
+                }
+            }
+            Some(PacketKind::PlayerListItem) if v < V1_8 => {
+                if let Ok((name, online)) = packets::read_player_list_1_7(&mut r) {
+                    if online {
+                        self.tab_names.insert(name);
+                    } else {
+                        self.tab_names.remove(&name);
                     }
                 }
             }
@@ -767,8 +783,7 @@ impl<'a> Session<'a> {
         if let (Some(b), Some(id)) = (self.backend.as_mut(), id) {
             for (channel, data) in all {
                 let mut body = Vec::new();
-                body.put_string(&channel);
-                body.put_slice(&data);
+                packets::PluginMessage { channel, data }.write(self.v, &mut body);
                 b.writer.queue(id, &body);
             }
         }
@@ -826,7 +841,7 @@ impl<'a> Session<'a> {
         ) {
             for o in self.objectives.drain() {
                 let mut body = Vec::new();
-                packets::write_objective_remove(&mut body, &o);
+                packets::write_objective_remove(&mut body, &o, v);
                 w.queue(id, &body);
             }
         }
@@ -834,6 +849,18 @@ impl<'a> Session<'a> {
             for t in self.teams.drain() {
                 let mut body = Vec::new();
                 packets::write_team_remove(&mut body, &t);
+                w.queue(id, &body);
+            }
+        }
+        if let Some(id) = id_of(
+            State::Play,
+            Direction::Clientbound,
+            v,
+            PacketKind::PlayerListItem,
+        ) {
+            for name in self.tab_names.drain() {
+                let mut body = Vec::new();
+                packets::write_player_list_remove_1_7(&mut body, &name);
                 w.queue(id, &body);
             }
         }

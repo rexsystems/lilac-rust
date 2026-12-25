@@ -147,8 +147,8 @@ async fn reconnect_check_and_lockdown() {
 #[tokio::test]
 async fn unsupported_version_gets_a_clear_message() {
     let lilac = Lilac::start("forwarding: { mode: none, secret: '' }", free_port()).await;
-    match join(lilac.port, 5, "Steve").await {
-        JoinResult::Kicked(r) => assert!(r.contains("1.8-26.4.1"), "{r}"),
+    match join(lilac.port, 46, "Steve").await {
+        JoinResult::Kicked(r) => assert!(r.contains("1.7.2-26.4.1"), "{r}"),
         _ => panic!("old protocol was not kicked"),
     }
 }

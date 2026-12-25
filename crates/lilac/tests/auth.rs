@@ -130,15 +130,32 @@ impl Network {
         let mut bot = self.player(v, name).await;
         let code = captcha(&mut bot).await;
         bot.chat(&format!("/register {password} {code}"));
-        bot.wait_for("title Registered").await;
+        title(&mut bot, v, "Registered").await;
         bot.wait_for("game").await;
         bot
     }
 
     /// Leave and wait until the proxy noticed.
     async fn leave(&self, bot: Bot, name: &str) {
+        let line = format!("{name} left");
+        let times = || self.lilac.printed().matches(&line).count();
+        // The one from an earlier visit doesn't count.
+        let before = times();
         drop(bot);
-        self.lilac.wait_for(&format!("{name} left")).await;
+        for _ in 0..500 {
+            if times() > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{name} did not leave");
+    }
+}
+
+/// Wait for a title, if the client has them (1.8+).
+async fn title(bot: &mut Bot, v: i32, text: &str) {
+    if v >= V1_8 {
+        bot.wait_for(&format!("title {text}")).await;
     }
 }
 
@@ -153,7 +170,7 @@ async fn captcha(bot: &mut Bot) -> String {
     code
 }
 
-const VERSIONS: [i32; 2] = [V1_8, V1_20_4];
+const VERSIONS: [i32; 4] = [V1_7_2, V1_7_10, V1_8, V1_20_4];
 
 #[tokio::test]
 async fn register_login_and_the_way_between_servers() {
@@ -161,8 +178,9 @@ async fn register_login_and_the_way_between_servers() {
         return;
     };
     for (v, name, other) in [
-        (VERSIONS[0], "Steve", "Alex"),
-        (VERSIONS[1], "Bob", "Carol"),
+        (V1_7_10, "Finn", "Gina"),
+        (V1_8, "Steve", "Alex"),
+        (V1_20_4, "Bob", "Carol"),
     ] {
         // A new player waits in limbo, although `main` comes first.
         let mut p = net.player(v, name).await;
@@ -197,7 +215,7 @@ async fn register_login_and_the_way_between_servers() {
         p.chat(&format!("/register {name}-is-not {code}"));
         p.wait_for("contain your nickname").await;
         p.chat(&format!("/register good-pw-{v} {code}"));
-        p.wait_for("title Registered").await;
+        title(&mut p, v, "Registered").await;
         p.wait_for("game").await;
         net.main.wait_for(&format!("join {name}")).await;
         // Now everything works.
@@ -224,7 +242,7 @@ async fn register_login_and_the_way_between_servers() {
             "got to main without a password"
         );
         p.chat(&format!("/l good-pw-{v}"));
-        p.wait_for("title Logged").await;
+        title(&mut p, v, "Logged").await;
         p.wait_for("game").await;
         p.chat("/login again");
         p.wait_for("already logged").await;
@@ -238,10 +256,8 @@ async fn register_login_and_the_way_between_servers() {
         assert!(why.contains("already"), "{why}");
         net.leave(p, name).await;
         let mut q = Bot::join(net.lilac.port, v, &lower).await;
-        assert!(
-            q.wait_for("kick").await.contains(name),
-            "keeps the case of the name"
-        );
+        let why = q.wait_for("kick").await;
+        assert!(why.contains(name), "keeps the case of the name: {why}");
     }
 
     // What the servers were told: four Java strings, and no secrets in them.
@@ -266,7 +282,11 @@ async fn limbo_has_no_back_door() {
     let Some(net) = Network::start("").await else {
         return;
     };
-    for (v, a, b) in [(VERSIONS[0], "Ana", "Ben"), (VERSIONS[1], "Cleo", "Dan")] {
+    for (v, a, b) in [
+        (V1_7_10, "Gus", "Hal"),
+        (V1_8, "Ana", "Ben"),
+        (V1_20_4, "Cleo", "Dan"),
+    ] {
         // Kicked from limbo: `main` is in priorities, but not for them.
         let mut p = net.player(v, a).await;
         let mut q = net.register(v, b, "good-pw-1").await;
@@ -368,7 +388,9 @@ async fn paid_accounts() {
         // Checked with Mojang: straight to main, with the account's own UUID.
         net.mojang.real.store(true, Ordering::Relaxed);
         let mut p = net.player(v, "Notch").await;
-        p.wait_for("premium session").await;
+        if v >= V1_8 {
+            p.wait_for("premium session").await; // in the title
+        }
         p.chat("/login x");
         p.wait_for("premium player").await;
         p.chat("/createpassword good-pw-1");
@@ -377,7 +399,8 @@ async fn paid_accounts() {
         // Someone else with that name.
         net.mojang.real.store(false, Ordering::Relaxed);
         let mut p = Bot::join(net.lilac.port, v, "Notch").await;
-        assert!(p.wait_for("kick").await.contains("verify"));
+        let why = p.wait_for("kick").await;
+        assert!(why.contains("verify"), "{why}");
     }
     let joined: Vec<String> = net.main.seen();
     assert!(

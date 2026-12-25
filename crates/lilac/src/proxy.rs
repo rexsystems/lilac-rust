@@ -15,7 +15,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 /// Things other tasks can ask a player's session to do.
@@ -80,6 +80,14 @@ impl PlayerHandle {
     }
 }
 
+/// A player on a client before 1.7.2.
+pub struct OldPlayer {
+    pub name: String,
+    pub ip: IpAddr,
+    pub version: &'static str,
+    pub kick: Arc<Notify>,
+}
+
 pub struct Proxy {
     config: RwLock<Arc<Config>>,
     pub config_path: PathBuf,
@@ -88,6 +96,8 @@ pub struct Proxy {
     pub keys: KeyPair,
     pub http: reqwest::Client,
     pub players: DashMap<Uuid, Arc<PlayerHandle>>,
+    /// Players on clients before 1.7.2, by lowercase name. Lilac only passes their bytes on.
+    pub old_players: DashMap<String, OldPlayer>,
     favicon: RwLock<Option<String>>,
     pub started: Instant,
     plugins: PluginHost,
@@ -123,6 +133,7 @@ impl Proxy {
             keys,
             http,
             players: DashMap::new(),
+            old_players: DashMap::new(),
             favicon: RwLock::new(None),
             started: Instant::now(),
             plugins: PluginHost::new(plugin_dir, weak.clone()),
@@ -204,6 +215,12 @@ impl Proxy {
 
     pub fn accounts_on_ip(&self, ip: IpAddr) -> usize {
         self.players.iter().filter(|p| p.info.ip == ip).count()
+            + self.old_players.iter().filter(|p| p.ip == ip).count()
+    }
+
+    /// Everyone online, on old clients too.
+    pub fn online(&self) -> usize {
+        self.players.len() + self.old_players.len()
     }
 
     pub fn find_player(&self, name: &str) -> Option<Arc<PlayerHandle>> {
@@ -211,6 +228,17 @@ impl Proxy {
             .iter()
             .find(|p| p.info.name.eq_ignore_ascii_case(name))
             .map(|p| p.clone())
+    }
+
+    /// Disconnect a player on an old client. False if there is none with this name.
+    pub fn kick_old(&self, name: &str) -> bool {
+        match self.old_players.get(&name.to_ascii_lowercase()) {
+            Some(p) => {
+                p.kick.notify_one();
+                true
+            }
+            None => false,
+        }
     }
 
     /// By UUID (with or without dashes) or by name.

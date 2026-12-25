@@ -364,9 +364,22 @@ fn glist(proxy: &Proxy) -> Vec<Component> {
             players.len()
         )));
     }
+    if !proxy.old_players.is_empty() {
+        let mut old: Vec<String> = proxy
+            .old_players
+            .iter()
+            .map(|p| format!("{} ({})", escape(&p.name), p.version))
+            .collect();
+        old.sort_unstable();
+        out.push(minimessage::parse(&format!(
+            "<gradient:#c084fc:#f0abfc>old versions</gradient> <dark_gray>(<white>{}</white>)</dark_gray> <gray>{}",
+            old.len(),
+            old.join("<dark_gray>, </dark_gray>")
+        )));
+    }
     out.push(minimessage::parse(&format!(
         "<gray>Online: <white>{}</white>",
-        proxy.players.len()
+        proxy.online()
     )));
     out
 }
@@ -479,6 +492,9 @@ pub async fn admin(proxy: &Arc<Proxy>, sender: &Sender<'_>, args: &[&str]) -> Ve
                     pl.send(SessionCmd::Kick(minimessage::parse(&reason)));
                     vec![p(&format!("<green>Kicked {}.", escape(&pl.info.name)))]
                 }
+                None if proxy.kick_old(name) => {
+                    vec![p(&format!("<green>Kicked {}.", escape(name)))]
+                }
                 None => vec![p(&format!("<red>{} is not online.", escape(name)))],
             }
         }
@@ -542,7 +558,7 @@ fn stats(proxy: &Proxy) -> Vec<Component> {
         format!("<white>Lilac {}</white> <gray>up {}h {}m", env!("CARGO_PKG_VERSION"), up / 3600, up / 60 % 60),
         format!(
             "<gray>Online <white>{}</white> | conn/s <white>{}</white> | attack mode {} | lockdown {}",
-            proxy.players.len(),
+            proxy.online(),
             proxy.shield.connections_per_second(),
             if proxy.shield.in_attack() { "<red>on</red>" } else { "<green>off</green>" },
             if proxy.shield.lockdown() { "<red>on</red>" } else { "<green>off</green>" },

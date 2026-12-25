@@ -104,6 +104,9 @@ inject tags.
 | `ping` | table: ip, version, version_name, motd, online, max | the table, changed |
 | `plugin_message` | player, channel, data, `"server"` or `"client"` | `false` to keep it from going on |
 
+Clients before 1.7.2 only reach `pre_login`, with version -1, and `ping`: after that they are on a server from
+`old-servers` and out of reach for plugins. Lilac has not checked their names, so don't trust those. On 1.7 titles, action bars and boss bars are not shown.
+
 A player is a table with `name`, `uuid`, `ip`, `version` (protocol number), `version_name`, `host`,
 `premium` (the account was checked with Mojang) and `server`.
 

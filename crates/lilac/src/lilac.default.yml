@@ -18,7 +18,7 @@ motd:
 max-players: 500
 # Optional 64x64 PNG shown in the server list.
 favicon: server-icon.png
-# Show "Lilac 1.8-26.3" next to the ping bars.
+# Show "Lilac 1.7.2-26.4.1" next to the ping bars.
 show-version-range: true
 
 # Packets of this many bytes or more are compressed. -1 turns compression off.
@@ -27,7 +27,9 @@ compression-threshold: 256
 compression-level: 4
 
 # How player information reaches your backend servers:
-#   modern      - Velocity modern forwarding (Paper: velocity.enabled + secret). Recommended.
+#   modern      - Velocity modern forwarding (Paper: velocity.enabled + secret). Recommended,
+#                 but the backend turns away players on 1.12.2 and older: for them use
+#                 bungeeguard or legacy.
 #   bungeeguard - BungeeCord forwarding plus a BungeeGuard token (secret below).
 #   legacy      - plain BungeeCord forwarding (spigot.yml bungeecord: true). Firewall your backends!
 #   none        - backends see the proxy's IP and offline UUIDs.
@@ -49,6 +51,15 @@ priorities:
 # Send players to a specific server based on the address they typed.
 forced-hosts: {}
 #  play.example.com: lobby
+
+# Clients from before 1.7.2 can only play on a server of their own version (or one with
+# ProtocolSupport), so tell Lilac where it is. Without one here they are turned away.
+# They stay on that server: no /server, no forwarded IP, and that server has to check
+# accounts itself, also when online-mode or LilacAuth is on here.
+old-servers: {}
+#  "1.6.4": 127.0.0.1:25570     # 1.3.1 to 1.6.4, by version
+#  older: 127.0.0.1:25571       # everything before 1.3.1
+#  default: 127.0.0.1:25572     # every old version without its own line
 
 # Who may use Lilac's admin commands. Put player names or UUIDs here.
 permissions:

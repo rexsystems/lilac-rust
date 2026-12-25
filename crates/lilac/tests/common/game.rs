@@ -1,7 +1,8 @@
 //! Players and servers that keep playing: they answer what they have to and
-//! note what they see, for clients from 1.8 on.
+//! note what they see, for clients from 1.7.2 on.
 
 use super::*;
+use lilac_protocol::packets::PluginMessage;
 use lilac_protocol::text::field_plain;
 use lilac_protocol::{kind_of, Reader};
 use tokio::sync::{broadcast, mpsc};
@@ -16,6 +17,8 @@ async fn accept_login(p: &mut Peer) -> Option<(i32, String, Uuid)> {
     let mut body = Vec::new();
     if v >= 735 {
         body.put_uuid(&uuid);
+    } else if v < 5 {
+        body.put_string(&uuid.simple().to_string());
     } else {
         body.put_string(&uuid.to_string());
     }
@@ -90,7 +93,9 @@ impl Server {
             join.put_i32(1);
             join.put_slice(&[0, 0, 1, 20]);
             join.put_string("default");
-            join.put_bool(false);
+            if v >= 47 {
+                join.put_bool(false);
+            }
         }
         let id = play(Direction::Clientbound, v, PacketKind::Login);
         if p.w.send(id, &join).await.is_err() {
@@ -107,8 +112,7 @@ impl Server {
                             (PacketKind::Kick, true)
                         }
                         Ok(Order::Message(channel, data)) => {
-                            body.put_string(&channel);
-                            body.put_slice(&data);
+                            PluginMessage { channel, data }.write(v, &mut body);
                             (PacketKind::PluginMessage, false)
                         }
                         Err(_) => return,
@@ -135,9 +139,9 @@ impl Server {
                     note(format!("chat /{}", r.string(32767).unwrap()))
                 }
                 Some(PacketKind::PluginMessage) => {
-                    let channel = r.string(32767).unwrap().to_string();
-                    let data = String::from_utf8_lossy(r.rest()).into_owned();
-                    note(format!("message {channel} {data}"));
+                    let pm = PluginMessage::read(&mut r, v).unwrap();
+                    let data = String::from_utf8_lossy(&pm.data);
+                    note(format!("message {} {data}", pm.channel));
                 }
                 _ => {}
             }
@@ -262,16 +266,29 @@ impl Bot {
                     // session server, which is a fake one here.
                     use rsa::pkcs8::DecodePublicKey;
                     r.string(20).ok()?;
-                    let key =
-                        rsa::RsaPublicKey::from_public_key_der(r.byte_array(512).ok()?).ok()?;
-                    let token = r.byte_array(64).ok()?.to_vec();
+                    let mut bytes = || {
+                        // 1.7 has a two byte length in front instead of a varint.
+                        let len = if v < 47 {
+                            r.i16().ok()? as usize
+                        } else {
+                            r.len(512).ok()?
+                        };
+                        r.take(len).ok()
+                    };
+                    let key = rsa::RsaPublicKey::from_public_key_der(bytes()?).ok()?;
+                    let token = bytes()?.to_vec();
                     let secret: [u8; 16] = rand::random();
                     let mut body = Vec::new();
                     for part in [&secret[..], &token] {
                         let sealed = key
                             .encrypt(&mut rand::thread_rng(), rsa::Pkcs1v15Encrypt, part)
                             .ok()?;
-                        body.put_byte_array(&sealed);
+                        if v < 47 {
+                            body.put_u16(sealed.len() as u16);
+                            body.put_slice(&sealed);
+                        } else {
+                            body.put_byte_array(&sealed);
+                        }
                     }
                     let kind = PacketKind::EncryptionResponse;
                     p.w.send(id_of(state, Direction::Serverbound, v, kind)?, &body)
@@ -286,6 +303,10 @@ impl Bot {
                     p.w.set_compression(t, 4);
                 }
                 (State::Login, Some(PacketKind::LoginSuccess)) => {
+                    if v < 735 {
+                        let dashes = r.string(36).ok()?.contains('-');
+                        assert_eq!(dashes, v >= 5, "the uuid has dashes since 1.7.6");
+                    }
                     state = State::Play;
                     if v >= 764 {
                         let kind = PacketKind::LoginAcknowledged;
@@ -386,6 +407,10 @@ fn describe(kind: PacketKind, mut r: Reader, v: i32) -> Option<String> {
         PacketKind::Login => "game".into(),
         PacketKind::Chat | PacketKind::SystemChat => {
             let t = text(&mut r);
+            if v < 47 {
+                assert!(r.rest().is_empty(), "1.7 disconnects on extra bytes");
+                return Some(format!("chat {t}"));
+            }
             let over = r.rest().first()? == &if v >= 760 { 1 } else { 2 };
             format!("{} {t}", if over { "action" } else { "chat" })
         }
@@ -415,8 +440,9 @@ fn describe(kind: PacketKind, mut r: Reader, v: i32) -> Option<String> {
             }
         }
         PacketKind::PluginMessage => {
-            let channel = r.string(32767).ok()?.to_string();
-            format!("message {channel} {}", String::from_utf8_lossy(r.rest()))
+            let pm = PluginMessage::read(&mut r, v).ok()?;
+            let data = String::from_utf8_lossy(&pm.data);
+            format!("message {} {data}", pm.channel)
         }
         PacketKind::TabCompleteResponse => {
             if v >= 393 {

@@ -2,6 +2,7 @@
 
 use crate::auth;
 use crate::backend::{self, Backend, ConnectError};
+use crate::old;
 use crate::plugins::{PingInfo, PreLogin};
 use crate::proxy::{PlayerHandle, PlayerInfo, Proxy};
 use crate::session::Session;
@@ -57,9 +58,11 @@ pub async fn handle(proxy: Arc<Proxy>, stream: TcpStream, addr: SocketAddr, guar
 }
 
 async fn run(proxy: &Arc<Proxy>, conn: &mut Conn, guard: ConnGuard) -> Result<()> {
-    // Old clients (1.6 and earlier) and some scanners send a legacy ping.
+    // Clients before 1.7 speak another protocol. No packet since then can start
+    // with these bytes: they would be a length of 0 or 2, or one that is too big.
     match timeout(Duration::from_secs(5), conn.reader.peek_byte()).await {
-        Ok(Ok(Some(0xFE))) => return legacy_ping(proxy, conn).await,
+        Ok(Ok(Some(0xFE))) => return old::ping(proxy, conn).await,
+        Ok(Ok(Some(0x00 | 0x02))) => return old::login(proxy, conn, guard).await,
         Ok(Ok(Some(_))) => {}
         _ => return Ok(()),
     }
@@ -86,42 +89,6 @@ async fn run(proxy: &Arc<Proxy>, conn: &mut Conn, guard: ConnGuard) -> Result<()
             bail!("handshake asked for state {}", hs.next_state)
         }
     }
-}
-
-async fn legacy_ping(proxy: &Arc<Proxy>, conn: &mut Conn) -> Result<()> {
-    if !proxy.shield.on_ping(conn.ip) {
-        return Ok(());
-    }
-    let cfg = proxy.config();
-    let ping = PingInfo {
-        ip: conn.ip.to_string(),
-        version: 127,
-        motd: cfg.motd.join("\n"),
-        version_name: format!("Lilac {}", version::range_label()),
-        online: proxy.players.len() as i64,
-        max: cfg.max_players as i64,
-    };
-    let ping = proxy.plugins().ping(ping).await;
-    let motd = minimessage::parse(&ping.motd)
-        .to_legacy()
-        .replace('\n', " ");
-    let fields = [
-        "§1".to_string(),
-        ping.version.to_string(),
-        ping.version_name,
-        motd,
-        ping.online.to_string(),
-        ping.max.to_string(),
-    ];
-    let s = fields.join("\0");
-    let units: Vec<u16> = s.encode_utf16().collect();
-    let mut out = vec![0xFF];
-    out.extend_from_slice(&(units.len() as u16).to_be_bytes());
-    for u in units {
-        out.extend_from_slice(&u.to_be_bytes());
-    }
-    conn.writer.send_raw(&out).await?;
-    Ok(())
 }
 
 /// 26.4+ connection properties after the host ("?key=value&..."), kept for the backend.
@@ -205,7 +172,7 @@ async fn key_exchange(conn: &mut Conn, v: i32, name: &str, deadline: Instant) ->
     Ok(hash)
 }
 
-fn clean_host(raw: &str) -> String {
+pub fn clean_host(raw: &str) -> String {
     // Forge appends "\0FML\0" (or FML2/FML3); some clients add a trailing dot.
     let host = raw.split('\0').next().unwrap_or("");
     let host = host.split('?').next().unwrap_or("");
@@ -240,7 +207,7 @@ async fn status(proxy: &Arc<Proxy>, conn: &mut Conn, hs: &Handshake) -> Result<(
         version: v,
         motd: cfg.motd.join("\n"),
         version_name: name,
-        online: proxy.players.len() as i64,
+        online: proxy.online() as i64,
         max: cfg.max_players as i64,
     };
     let ping = proxy.plugins().ping(ping).await;
@@ -301,6 +268,25 @@ async fn read_login_packet(
     Ok(p)
 }
 
+/// What to tell a player whose IP the AntiVPN does not let in.
+pub async fn vpn_block(proxy: &Proxy, ip: IpAddr, name: &str) -> Option<Component> {
+    if !proxy.antivpn.is_active() {
+        return None;
+    }
+    let (text, why) = match proxy.antivpn.check(ip, name).await {
+        Verdict::Allow => return None,
+        Verdict::Vpn { services } => ("vpn", format!("as VPN by {}", services.join(", "))),
+        Verdict::Country(cc) => ("country", format!("by country {cc}")),
+    };
+    proxy
+        .shield
+        .stats
+        .vpn_blocks
+        .fetch_add(1, Ordering::Relaxed);
+    tracing::info!("[{ip}] {name} blocked {why}");
+    Some(proxy.text(text, &[]))
+}
+
 async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGuard) -> Result<()> {
     let v = hs.protocol;
     let cfg = proxy.config();
@@ -341,32 +327,8 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         return kick_login(conn, v, &proxy.reject_text(why)).await;
     }
 
-    if proxy.antivpn.is_active() {
-        match proxy.antivpn.check(conn.ip, &name).await {
-            Verdict::Allow => {}
-            Verdict::Vpn { services } => {
-                proxy
-                    .shield
-                    .stats
-                    .vpn_blocks
-                    .fetch_add(1, Ordering::Relaxed);
-                tracing::info!(
-                    "[{}] {name} blocked as VPN by {}",
-                    conn.ip,
-                    services.join(", ")
-                );
-                return kick_login(conn, v, &proxy.text("vpn", &[])).await;
-            }
-            Verdict::Country(cc) => {
-                proxy
-                    .shield
-                    .stats
-                    .vpn_blocks
-                    .fetch_add(1, Ordering::Relaxed);
-                tracing::info!("[{}] {name} blocked by country {cc}", conn.ip);
-                return kick_login(conn, v, &proxy.text("country", &[])).await;
-            }
-        }
+    if let Some(text) = vpn_block(proxy, conn.ip, &name).await {
+        return kick_login(conn, v, &text).await;
     }
 
     // A plugin may decide per player whether the account is checked. The time it
@@ -466,8 +428,8 @@ async fn login(proxy: &Arc<Proxy>, conn: &mut Conn, hs: Handshake, guard: ConnGu
         return kick_login(conn, v, &proxy.text("already-online", &[])).await;
     }
 
-    // Compression from here on.
-    if let Some(t) = cfg.compression() {
+    // Compression from here on (1.8+).
+    if let Some(t) = cfg.compression().filter(|_| v >= version::V1_8) {
         let mut body = Vec::new();
         body.put_varint(t as i32);
         let id = id_of(

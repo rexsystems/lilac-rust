@@ -10,6 +10,7 @@ mod common;
 use common::game::{Bot, Server};
 use common::*;
 use lilac_protocol::buf::Writer;
+use lilac_protocol::packets::PluginMessage;
 use lilac_protocol::PacketKind;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -62,7 +63,7 @@ impl Network {
     }
 }
 
-const VERSIONS: [i32; 2] = [V1_8, V1_20_4];
+const VERSIONS: [i32; 3] = [V1_7_10, V1_8, V1_20_4];
 
 #[tokio::test]
 async fn events_and_services() {
@@ -97,8 +98,11 @@ async fn events_and_services() {
         net.a.message_everyone("other:channel", b"pass");
         assert!(p.wait_for("message ").await.contains("other:channel pass"));
         let mut body = Vec::new();
-        body.put_string("test:channel");
-        body.put_slice(b"down");
+        PluginMessage {
+            channel: "test:channel".into(),
+            data: b"down".to_vec(),
+        }
+        .write(v, &mut body);
         p.send(PacketKind::PluginMessage, body);
         tokio::time::sleep(Duration::from_millis(200)).await;
         p.chat("/log");
@@ -127,9 +131,11 @@ async fn events_and_services() {
         if v >= 107 {
             p.wait_for("times 1 2 3").await;
         }
-        p.wait_for("subtitle small").await;
-        p.wait_for("title Big").await;
-        p.wait_for("action ").await;
+        if v >= 47 {
+            p.wait_for("subtitle small").await;
+            p.wait_for("title Big").await;
+            p.wait_for("action ").await;
+        }
         if v >= 107 {
             p.wait_for("bossbar add boss 1 3 2").await;
             p.wait_for("bossbar progress 0.25").await;
@@ -142,7 +148,7 @@ async fn events_and_services() {
             body.put_varint(9);
         }
         body.put_string("/hello t");
-        if v < 393 {
+        if (47..393).contains(&v) {
             body.push(0);
         }
         p.send(PacketKind::TabCompleteRequest, body);

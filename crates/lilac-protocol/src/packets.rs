@@ -1,6 +1,7 @@
 //! The packets Lilac reads or writes itself.
 
 use crate::buf::{Reader, Result, Writer};
+use crate::codec::MAX_FRAME;
 use crate::nbt;
 use crate::text::Component;
 use crate::version::*;
@@ -143,6 +144,11 @@ impl EncryptionRequest<'_> {
             return;
         }
         out.put_string(self.server_id);
+        if v < V1_8 {
+            out.put_byte_array_1_7(self.public_key);
+            out.put_byte_array_1_7(self.verify_token);
+            return;
+        }
         out.put_byte_array(self.public_key);
         out.put_byte_array(self.verify_token);
         if v >= V1_20_5 {
@@ -182,6 +188,12 @@ impl EncryptionResponse {
                 verification: Verification::KeyExchange { client_key, digest },
             });
         }
+        if v < V1_8 {
+            return Ok(Self {
+                shared_secret: r.byte_array_1_7(256)?.to_vec(),
+                verification: Verification::Token(r.byte_array_1_7(256)?.to_vec()),
+            });
+        }
         let shared_secret = r.byte_array(256)?.to_vec();
         let verification = if !(V1_19..V1_19_3).contains(&v) || r.bool()? {
             Verification::Token(r.byte_array(256)?.to_vec())
@@ -215,6 +227,8 @@ impl LoginSuccess<'_> {
     pub fn write(&self, v: ProtocolVersion, out: &mut Vec<u8>) {
         if v >= V1_16 {
             out.put_uuid(&self.uuid);
+        } else if v < V1_7_6 {
+            out.put_string(&self.uuid.simple().to_string());
         } else {
             out.put_string(&self.uuid.hyphenated().to_string());
         }
@@ -290,7 +304,9 @@ pub fn write_system_chat(
         crate::PacketKind::SystemChat
     } else {
         out.put_string(&msg.to_json_string(v));
-        out.put_u8(1); // system message position
+        if v >= V1_8 {
+            out.put_u8(1); // system message position
+        }
         if v >= V1_16 {
             out.put_uuid(&Uuid::nil());
         }
@@ -303,7 +319,7 @@ pub fn write_system_chat(
 /// A packet body with the kind its id comes from.
 pub type Built = (crate::PacketKind, Vec<u8>);
 
-/// Text above the hotbar.
+/// Text above the hotbar (1.8+).
 pub fn action_bar(msg: &Component, v: ProtocolVersion) -> Built {
     let mut out = Vec::new();
     if v >= V1_19 {
@@ -435,16 +451,29 @@ pub struct PluginMessage {
 }
 
 impl PluginMessage {
-    pub fn read(r: &mut Reader) -> Result<Self> {
+    pub fn read(r: &mut Reader, v: ProtocolVersion) -> Result<Self> {
         Ok(Self {
             channel: r.string(32767)?.to_string(),
-            data: r.rest().to_vec(),
+            data: Self::read_data(r, v)?.to_vec(),
         })
     }
 
-    pub fn write(&self, out: &mut Vec<u8>) {
+    /// What follows the channel: the rest of the packet, on 1.7 with its length in front.
+    pub fn read_data<'a>(r: &mut Reader<'a>, v: ProtocolVersion) -> Result<&'a [u8]> {
+        if v < V1_8 {
+            r.byte_array_1_7(MAX_FRAME)
+        } else {
+            Ok(r.rest())
+        }
+    }
+
+    pub fn write(&self, v: ProtocolVersion, out: &mut Vec<u8>) {
         out.put_string(&self.channel);
-        out.put_slice(&self.data);
+        if v < V1_8 {
+            out.put_byte_array_1_7(&self.data);
+        } else {
+            out.put_slice(&self.data);
+        }
     }
 
     pub fn is_brand(&self) -> bool {
@@ -526,7 +555,7 @@ impl JoinGame {
         if v >= V1_18 {
             r.varint()?; // simulation distance
         }
-        let reduced_debug = r.bool()?;
+        let reduced_debug = v >= V1_8 && r.bool()?;
         let normal_respawn = if v >= V1_15 { r.bool()? } else { true };
         let (mut is_debug, mut is_flat) = (false, false);
         if v >= V1_16 {
@@ -648,16 +677,34 @@ pub fn write_team_remove(out: &mut Vec<u8>, name: &str) {
 }
 
 /// Scoreboard objective: name and action (0 = create, 1 = remove).
-pub fn read_objective(r: &mut Reader) -> Result<(String, i8)> {
-    Ok((r.string(32767)?.to_string(), r.i8()?))
+pub fn read_objective(r: &mut Reader, v: ProtocolVersion) -> Result<(String, i8)> {
+    let name = r.string(32767)?.to_string();
+    if v < V1_8 {
+        r.string(32767)?; // the title comes first, also when it is removed
+    }
+    Ok((name, r.i8()?))
 }
 
-pub fn write_objective_remove(out: &mut Vec<u8>, name: &str) {
+pub fn write_objective_remove(out: &mut Vec<u8>, name: &str, v: ProtocolVersion) {
     out.put_string(name);
+    if v < V1_8 {
+        out.put_string("");
+    }
     out.put_u8(1);
 }
 
-/// Player list changes: (added, removed) uuids.
+/// 1.7 player list: the name shown and whether it is there. There are no uuids.
+pub fn read_player_list_1_7(r: &mut Reader) -> Result<(String, bool)> {
+    Ok((r.string(32767)?.to_string(), r.bool()?))
+}
+
+pub fn write_player_list_remove_1_7(out: &mut Vec<u8>, name: &str) {
+    out.put_string(name);
+    out.put_bool(false);
+    out.put_u16(0); // ping
+}
+
+/// Player list changes: (added, removed) uuids (1.8+).
 pub fn read_player_list(r: &mut Reader, v: ProtocolVersion) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
     // Before 1.19.3: one action per packet.
     let action = r.varint()?;
@@ -943,6 +990,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packets_of_1_7() {
+        // Join game ends after the level type; the respawn after it is the 1.8 one.
+        let mut b = Vec::new();
+        b.put_i32(7);
+        b.extend_from_slice(&[1, 0, 2, 20]);
+        b.put_string("default");
+        let mut r = Reader::new(&b);
+        let j = JoinGame::read(&mut r, V1_7_2).unwrap();
+        assert_eq!(r.remaining(), 0);
+        assert_eq!((j.entity_id, j.gamemode, j.dimension_id()), (7, 1, 0));
+        assert!(JoinGame::read(&mut Reader::new(&b), V1_8).is_err());
+
+        // Chat has no position; the client drops packets with bytes left over.
+        let mut chat = Vec::new();
+        write_system_chat(&mut chat, &Component::text("hi"), V1_7_6);
+        let mut r = Reader::new(&chat);
+        r.string(100).unwrap();
+        assert_eq!(r.remaining(), 0);
+
+        // The uuid got its dashes in 1.7.6.
+        for (v, len) in [(V1_7_2, 32), (V1_7_6, 36), (V1_8, 36)] {
+            let mut out = Vec::new();
+            LoginSuccess {
+                uuid: Uuid::from_u128(5),
+                name: "Steve",
+                properties: &[],
+                session_id: Uuid::nil(),
+                options: 0,
+            }
+            .write(v, &mut out);
+            let mut r = Reader::new(&out);
+            assert_eq!(r.string(36).unwrap().len(), len);
+            assert_eq!(r.string(16).unwrap(), "Steve");
+        }
+
+        // Objective: name, title, action.
+        let mut out = Vec::new();
+        write_objective_remove(&mut out, "kills", V1_7_6);
+        assert_eq!(out, b"\x05kills\x00\x01");
+        let read = read_objective(&mut Reader::new(&out), V1_7_6).unwrap();
+        assert_eq!(read, ("kills".to_string(), 1));
+
+        let mut out = Vec::new();
+        write_player_list_remove_1_7(&mut out, "Steve");
+        assert_eq!(out, b"\x05Steve\x00\x00\x00");
+        let read = read_player_list_1_7(&mut Reader::new(&out)).unwrap();
+        assert_eq!(read, ("Steve".to_string(), false));
+    }
+
+    #[test]
+    fn plugin_message_length_of_1_7() {
+        for len in [0, 5, 0x7FFF, 0x8000, 100_000] {
+            let pm = PluginMessage {
+                channel: "FML|HS".into(),
+                data: vec![3; len],
+            };
+            let mut out = Vec::new();
+            pm.write(V1_7_6, &mut out);
+            let extra = if len > 0x7FFF { 3 } else { 2 };
+            assert_eq!(out.len(), 7 + extra + len);
+            let back = PluginMessage::read(&mut Reader::new(&out), V1_7_6).unwrap();
+            assert_eq!(back.data, pm.data);
+        }
+    }
+
+    #[test]
     fn login_start_versions() {
         let ls = LoginStart {
             name: "Alex".into(),
@@ -964,7 +1077,8 @@ mod tests {
     fn titles_and_action_bars_per_version() {
         use crate::{id_of, Direction, PacketKind, State};
         let c = crate::minimessage::parse("<red>hi");
-        for (v, _) in SUPPORTED {
+        // 1.7 has neither.
+        for (v, _) in SUPPORTED.iter().filter(|(v, _)| *v >= V1_8) {
             let v = *v;
             let (kind, body) = action_bar(&c, v);
             assert!(

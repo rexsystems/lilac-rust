@@ -26,6 +26,14 @@ local function kick_everyone()
   end
 end
 
+-- Clients before 1.7.2 never get to "login". Nobody checked their names here,
+-- so the whitelist doesn't count for them.
+lilac.on("pre_login", function(player)
+  if data.enabled and player.version == -1 then
+    return cfg["kick-message"]
+  end
+end)
+
 lilac.on("login", function(player)
   if data.enabled and not allowed(player) then
     return cfg["kick-message"]

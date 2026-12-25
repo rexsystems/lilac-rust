@@ -12,6 +12,8 @@ macro_rules! versions {
 }
 
 versions! {
+    V1_7_2 = 4 => "1.7.2",
+    V1_7_6 = 5 => "1.7.6",
     V1_8 = 47 => "1.8",
     V1_9 = 107 => "1.9",
     V1_9_1 = 108 => "1.9.1",
@@ -67,7 +69,7 @@ versions! {
 }
 
 /// Oldest supported protocol.
-pub const MIN: ProtocolVersion = V1_8;
+pub const MIN: ProtocolVersion = V1_7_2;
 /// Newest supported protocol.
 pub const MAX: ProtocolVersion = V26_4_1;
 
@@ -89,7 +91,7 @@ pub fn index(v: ProtocolVersion) -> Option<usize> {
     SUPPORTED.binary_search_by_key(&v, |(n, _)| *n).ok()
 }
 
-/// Human range shown in the server list, e.g. "1.8-26.3".
+/// Human range shown in the server list, e.g. "1.7.2-26.3".
 pub fn range_label() -> String {
     format!("{}-{}", SUPPORTED[0].1, SUPPORTED[SUPPORTED.len() - 1].1)
 }
@@ -101,10 +103,13 @@ mod tests {
     #[test]
     fn sorted_and_lookup() {
         assert!(SUPPORTED.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(is_supported(V1_7_2));
+        assert!(is_supported(V1_7_6));
         assert!(is_supported(V1_8));
         assert!(is_supported(V26_4_1));
+        assert!(!is_supported(3));
         assert!(!is_supported(46));
         assert_eq!(name(V1_20_2), Some("1.20.2"));
-        assert_eq!(range_label(), "1.8-26.4.1");
+        assert_eq!(range_label(), "1.7.2-26.4.1");
     }
 }

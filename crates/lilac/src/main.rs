@@ -6,6 +6,7 @@ mod commands;
 mod config;
 mod forwarding;
 mod initial;
+mod old;
 mod plugins;
 mod proxy;
 mod session;

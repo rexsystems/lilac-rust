@@ -33,6 +33,9 @@ pub struct Config {
     pub priorities: Vec<String>,
     #[serde(default)]
     pub forced_hosts: HashMap<String, String>,
+    /// Addresses of servers for clients before 1.7.2, by version.
+    #[serde(default)]
+    pub old_servers: BTreeMap<String, String>,
     pub permissions: Permissions,
     pub commands: Commands,
     pub plugins: Plugins,
@@ -312,6 +315,17 @@ impl Config {
                 bail!("forced host {host} points to unknown server {server}");
             }
         }
+        for (key, address) in &self.old_servers {
+            if !crate::old::is_server_key(key) {
+                bail!(
+                    "old-servers has \"{key}\"; use {}",
+                    crate::old::server_keys()
+                );
+            }
+            if address.trim().is_empty() {
+                bail!("the old server {key} has no address");
+            }
+        }
         let needs_secret = matches!(
             self.forwarding.mode,
             ForwardingMode::Modern | ForwardingMode::Bungeeguard
@@ -373,6 +387,16 @@ mod tests {
         assert_eq!(cfg.antibot.connections_per_ip_per_second, 3);
         assert_eq!(cfg.servers.len(), 1, "servers replace the template list");
         assert_eq!(cfg.forwarding.mode, ForwardingMode::Legacy);
+    }
+
+    #[test]
+    fn old_servers_by_version() {
+        let with = |s: &str| Config::parse(&format!("forwarding: {{ secret: x }}\n{s}"));
+        assert!(with("").unwrap().old_servers.is_empty());
+        let cfg = with("old-servers: { 1.6.4: 'a:1', default: 'b:2' }").unwrap();
+        assert_eq!(cfg.old_servers["1.6.4"], "a:1");
+        let err = with("old-servers: { 1.7.10: 'a:1' }").unwrap_err();
+        assert!(err.to_string().contains("1.7.10"), "{err}");
     }
 
     #[test]

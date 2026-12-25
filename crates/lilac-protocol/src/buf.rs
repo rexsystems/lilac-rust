@@ -130,6 +130,18 @@ impl<'a> Reader<'a> {
         self.take(n)
     }
 
+    /// 1.7 byte array: a two byte length, or three when Forge sends a long one.
+    pub fn byte_array_1_7(&mut self, max: usize) -> Result<&'a [u8]> {
+        let mut n = self.u16()? as usize;
+        if n & 0x8000 != 0 {
+            n = (n & 0x7FFF) | (self.u8()? as usize) << 15;
+        }
+        if n > max {
+            return Err(ProtoError::TooLarge(n));
+        }
+        self.take(n)
+    }
+
     pub fn uuid(&mut self) -> Result<Uuid> {
         Ok(Uuid::from_bytes(self.take(16)?.try_into().unwrap()))
     }
@@ -181,6 +193,17 @@ pub trait Writer {
     }
     fn put_byte_array(&mut self, b: &[u8]) {
         self.put_varint(b.len() as i32);
+        self.put_slice(b);
+    }
+    /// 1.7 byte array, see [`Reader::byte_array_1_7`].
+    fn put_byte_array_1_7(&mut self, b: &[u8]) {
+        let (low, high) = (b.len() & 0x7FFF, b.len() >> 15);
+        if high == 0 {
+            self.put_u16(low as u16);
+        } else {
+            self.put_u16(low as u16 | 0x8000);
+            self.put_u8(high as u8);
+        }
         self.put_slice(b);
     }
     fn put_uuid(&mut self, u: &Uuid) {

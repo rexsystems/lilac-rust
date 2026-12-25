@@ -81,7 +81,9 @@ async function testVersion (version) {
     // What the plugin put on the screen, as this version calls it.
     const got = (name, test = () => true) => seen.some(([n, d]) => n === name && test(d))
     const has = (d, text) => JSON.stringify(d).includes(text)
-    if (newer('1.17')) {
+    if (!newer('1.8')) {
+      // 1.7 has no titles, action bar or boss bar; the chat says it all.
+    } else if (newer('1.17')) {
       if (!got('set_title_text', (d) => has(d, 'You need to use'))) throw new Error('no title')
       if (!got('set_title_subtitle', (d) => has(d, '/register'))) throw new Error('no subtitle')
       if (!got('set_title_time', (d) => d.stay === 1200)) throw new Error('no title times')
@@ -93,7 +95,7 @@ async function testVersion (version) {
     if (newer('1.9')) {
       if (!got('boss_bar', (d) => d.action === 0 && has(d, 'Remain time') && d.health > 0.9)) throw new Error('no boss bar')
     }
-    if (!seen.some(([, d]) => has(d, 'seconds left'))) throw new Error('no action bar')
+    if (newer('1.8') && !seen.some(([, d]) => has(d, 'seconds left'))) throw new Error('no action bar')
 
     // Not logged in: no way out of limbo, and nothing typed reaches the server.
     c.chat('/server main')

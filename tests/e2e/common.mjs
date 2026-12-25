@@ -12,13 +12,14 @@ export const PROXY_PORT = 30000
 export const PORT_A = 30001
 export const PORT_B = 30002
 
-export const DEFAULT_VERSIONS = ['1.8.8', '1.12.2', '1.16.5', '1.18.2', '1.19.2', '1.19.4', '1.20.1', '1.20.2', '1.20.4', '1.20.6', '1.21.1', '1.21.4', '1.21.5', '1.21.8', '1.21.11', '26.1']
+export const DEFAULT_VERSIONS = ['1.7', '1.8.8', '1.12.2', '1.16.5', '1.18.2', '1.19.2', '1.19.4', '1.20.1', '1.20.2', '1.20.4', '1.20.6', '1.21.1', '1.21.4', '1.21.5', '1.21.8', '1.21.11', '26.1']
 export const versions = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_VERSIONS
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 export function startBackend (version, port, entityId, log) {
   const mcData = mcDataLoader(version)
+  // '1.7' is 1.7.10 (protocol 5) in these libraries.
   const server = mc.createServer({ 'online-mode': false, port, host: '127.0.0.1', version, motd: 'backend', maxPlayers: 10, keepAlive: false })
   server.chats = []
   server.payloads = []

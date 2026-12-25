@@ -155,6 +155,25 @@ impl<R: AsyncRead + Unpin> PacketReader<R> {
         Ok(Some(self.buf[0]))
     }
 
+    /// Wait until more than `n` bytes are buffered. False if the other side is done.
+    pub async fn wait_for_more(&mut self, n: usize) -> Result<bool, CodecError> {
+        while self.buf.len() <= n {
+            if !self.fill().await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Everything buffered, for a connection that goes on as raw bytes.
+    pub fn take_buffered(&mut self) -> BytesMut {
+        self.buf.split()
+    }
+
+    pub fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+
     /// Bytes buffered but not yet parsed.
     pub fn buffered(&self) -> &[u8] {
         &self.buf
@@ -383,6 +402,10 @@ impl<W: AsyncWrite + Unpin> PacketWriter<W> {
     pub async fn send_raw(&mut self, data: &[u8]) -> io::Result<()> {
         self.flush().await?;
         self.inner.write_all(data).await
+    }
+
+    pub fn get_mut(&mut self) -> &mut W {
+        &mut self.inner
     }
 
     pub async fn shutdown(&mut self) -> io::Result<()> {

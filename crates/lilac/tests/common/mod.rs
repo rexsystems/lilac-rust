@@ -20,6 +20,8 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 pub const V1_20_4: i32 = 765;
+pub const V1_7_2: i32 = 4;
+pub const V1_7_10: i32 = 5;
 pub const V1_8: i32 = 47;
 pub const V26_4_1: i32 = 779;
 
