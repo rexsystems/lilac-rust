@@ -198,8 +198,10 @@ fn utf16(b: &[u8], at: &mut usize, max: usize) -> Result<Option<String>> {
     };
     *at = start + len * 2;
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
         .collect();
     Ok(Some(String::from_utf16(&units)?))
 }

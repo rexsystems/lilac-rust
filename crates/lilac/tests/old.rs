@@ -28,8 +28,10 @@ fn read_kick(b: &[u8]) -> String {
     let len = u16::from_be_bytes([b[1], b[2]]) as usize;
     assert_eq!(b.len(), 3 + len * 2);
     let units: Vec<u16> = b[3..]
-        .chunks(2)
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
         .collect();
     String::from_utf16(&units).unwrap()
 }
