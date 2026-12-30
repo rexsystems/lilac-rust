@@ -115,7 +115,7 @@ jobs:
           path: ${{ matrix.name }}
 
   # Linux is built on Debian 12 so the binary runs on Debian 12 and newer
-  # (including Pterodactyl's yolks:debian image), not only on the newest glibc.
+  # (the egg's image is Debian 13), not only on the newest glibc.
   release-linux:
     if: github.event_name == 'push'
     needs: [test, plugins, e2e]

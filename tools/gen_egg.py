@@ -23,7 +23,7 @@ def build() -> str:
         "description": "Lilac: a Minecraft proxy written in Rust, like BungeeCord or Velocity, for 1.7.2 to 26.4.1, "
         "with antibot, AntiVPN, firewall and plugins built in.",
         "features": None,
-        "docker_images": {"Debian": "ghcr.io/pterodactyl/yolks:debian"},
+        "docker_images": {"Debian": "ghcr.io/pelican-eggs/yolks:debian"},
         "file_denylist": [],
         "startup": "./lilac --config lilac.yml --data data --bind 0.0.0.0:{{SERVER_PORT}}",
         "config": {

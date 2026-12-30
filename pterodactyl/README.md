@@ -37,7 +37,18 @@ To update, change the version if you want and press **Reinstall** in the server'
 `lilac.yml`, `plugins` and `data` are kept.
 
 A release is made by pushing a tag such as `v0.1.0`; CI builds the binaries (the Linux one on
-Debian 12, so it runs in Pterodactyl's `yolks:debian` image) and attaches them to the release.
+Debian 12, so it runs on Debian 12 and newer) and attaches them to the release.
+
+## "GLIBC not found" when it starts
+
+Eggs from before December 30, 2026 use `ghcr.io/pterodactyl/yolks:debian`, which is Debian 10 and
+too old for Lilac.
+
+- **New servers:** open the egg in **Admin > Nests**, choose the new `egg-lilac.json` under
+  **Egg File** and press **Update Egg**.
+- **Servers you already have** keep their old image. Open each one in **Admin > Servers**, then
+  **Startup**, and set the Docker image to `ghcr.io/pelican-eggs/yolks:debian`. Save and start it;
+  no reinstall is needed.
 
 ## Console
 
